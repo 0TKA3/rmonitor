@@ -218,11 +218,11 @@ impl Renderer {
             .take(rows)
         {
             let name = format!("{}{}", "  ".repeat(*depth), process.name);
-            let row = process_row(process, &name, name_w);
             if index == app.process_list.cursor {
+                let row = process_row(process, &name, name_w, false);
                 lines.push(self.highlight(&row));
             } else {
-                lines.push(row);
+                lines.push(process_row(process, &name, name_w, self.color));
             }
         }
 
@@ -1206,20 +1206,43 @@ fn process_header() -> String {
     )
 }
 
-fn process_row(process: &ProcessInfo, name: &str, name_w: usize) -> String {
+fn process_row(process: &ProcessInfo, name: &str, name_w: usize, paint_cpu: bool) -> String {
+    let cpu = format!("{:>cw$.1}", process.cpu_percent, cw = CPU_W);
+    let cpu = if paint_cpu {
+        paint(cpu_severity(process.cpu_percent), &cpu)
+    } else {
+        cpu
+    };
     format!(
-        "  {:>pw$}  {:>cw$.1}  {:>mw$}  {:>rw$}  {:>rw$}  {}",
+        "  {:>pw$}  {cpu}  {:>mw$}  {:>rw$}  {:>rw$}  {}",
         process.pid,
-        process.cpu_percent,
         format::bytes(process.memory),
         format::rate(process.disk_read_per_sec),
         format::rate(process.disk_written_per_sec),
         format::truncate(name, name_w),
         pw = PID_W,
-        cw = CPU_W,
         mw = MEM_W,
         rw = RATE_W
     )
+}
+
+/// Color for a process CPU value: hot processes stand out in the list.
+fn cpu_severity(percent: f32) -> &'static str {
+    if percent >= 80.0 {
+        RED
+    } else if percent >= 25.0 {
+        YELLOW
+    } else {
+        ""
+    }
+}
+
+fn paint(code: &str, text: &str) -> String {
+    if code.is_empty() {
+        text.to_string()
+    } else {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    }
 }
 
 fn wrap_text(text: &str, width: usize) -> Vec<String> {
@@ -1630,6 +1653,21 @@ mod tests {
         let output = Renderer::new(false, 100, 24)
             .render_interactive(&snapshot, &processes, &mut app, "every 1s");
         assert!(output.contains("Kill 4242 (process-0)?"));
+    }
+
+    #[test]
+    fn hot_processes_are_colored_outside_the_selection() {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &processes);
+        app.move_selection(1, &snapshot, &processes);
+
+        let output = Renderer::new(true, 90, 24)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+        assert!(output.contains("\x1b[31m   87.5\x1b[0m"));
+        assert!(output.contains("\x1b[33m   67.5\x1b[0m"));
     }
 
     #[test]
