@@ -23,6 +23,29 @@ search, sorting and process control, or as JSON for scripts and dashboards.
 
 ## Install
 
+### One-line install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/0TKA3/rmonitor/master/install.sh | sh
+```
+
+The script installs Rust with rustup if `cargo` is missing, builds rmonitor
+from this repository and puts `rmonitor`, `rmon` and `rmoni` into
+`~/.cargo/bin`. Environment variables adjust it:
+
+```sh
+# install a specific tag or commit
+curl -fsSL https://raw.githubusercontent.com/0TKA3/rmonitor/master/install.sh | RMONITOR_REF=<tag-or-commit> sh
+
+# install into another directory (binaries go to $RMONITOR_ROOT/bin)
+curl -fsSL https://raw.githubusercontent.com/0TKA3/rmonitor/master/install.sh | RMONITOR_ROOT=/opt/rmonitor sh
+```
+
+Building from source takes a minute or two. Once installed, `rmonitor --version`
+confirms the setup.
+
+### From a checkout
+
 `rmonitor`, `rmon`, and `rmoni` are three names for the same tool. Installing
 the package creates all three binaries in Cargo's bin directory (`~/.cargo/bin`
 by default):
