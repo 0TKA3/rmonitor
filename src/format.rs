@@ -8,9 +8,10 @@ pub fn bytes(value: u64) -> String {
         return format!("{value} B");
     }
 
+    // Move up a unit once the value would round to 1024 in the current one.
     let mut number = value as f64;
     let mut unit = 0;
-    while number >= 1024.0 && unit < UNITS.len() - 1 {
+    while number >= 1023.5 && unit < UNITS.len() - 1 {
         number /= 1024.0;
         unit += 1;
     }
@@ -22,7 +23,7 @@ pub fn bytes(value: u64) -> String {
 pub fn bytes_pair(used: u64, total: u64) -> String {
     let mut scale = 1.0_f64;
     let mut unit = 0;
-    while total as f64 / scale >= 1024.0 && unit < UNITS.len() - 1 {
+    while total as f64 / scale >= 1023.5 && unit < UNITS.len() - 1 {
         scale *= 1024.0;
         unit += 1;
     }
@@ -137,6 +138,8 @@ mod tests {
         assert_eq!(bytes(9 * 1024 * 1024 * 1024), "9 GiB");
         assert_eq!(bytes(16 * 1024 * 1024 * 1024), "16 GiB");
         assert_eq!(bytes(250 * 1024 * 1024), "250 MiB");
+        assert_eq!(bytes(1023 * 1024), "1023 KiB");
+        assert_eq!(bytes(1024 * 1024 - 1), "1 MiB");
     }
 
     #[test]
