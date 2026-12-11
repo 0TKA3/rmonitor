@@ -175,7 +175,7 @@ impl Default for App {
             mine_only: false,
             help: false,
             refreshes: 0,
-            current_user: std::env::var("USER").unwrap_or_default(),
+            current_user: String::new(),
             searching: false,
             confirm_kill: false,
             kill_pid: None,

@@ -408,6 +408,15 @@ impl Collector {
         &self.processes
     }
 
+    /// The user that owns this rmonitor process, as shown in the process list.
+    pub fn current_user(&self) -> String {
+        self.sys
+            .process(Pid::from_u32(std::process::id()))
+            .and_then(|process| process.user_id())
+            .and_then(|uid| self.users.get_user_by_id(uid))
+            .map_or_else(String::new, |user| user.name().to_string())
+    }
+
     /// Collect extra fields for the process detail screen.
     pub fn process_detail(&self, pid: u32) -> Option<ProcessDetail> {
         let process = self.sys.process(Pid::from_u32(pid))?;
@@ -611,6 +620,20 @@ mod tests {
         for pair in listed.windows(2) {
             assert!(pair[0].cpu_percent >= pair[1].cpu_percent);
         }
+    }
+
+    #[test]
+    fn knows_the_owner_of_this_process() {
+        let mut collector = Collector::new(1);
+        let _ = collector.snapshot();
+        let own = collector
+            .processes()
+            .iter()
+            .find(|process| process.pid == std::process::id())
+            .expect("own process is listed");
+
+        assert!(!collector.current_user().is_empty());
+        assert_eq!(own.user, collector.current_user());
     }
 
     #[test]
