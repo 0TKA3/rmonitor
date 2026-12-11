@@ -134,8 +134,11 @@ pub fn run(interval: Duration, top: usize, color: bool, ascii: bool) -> Result<(
                             // a successful self-kill never returns to this loop.
                             leave_screen(&mut out);
                             let result = collector.kill_process(pid, start_time, force);
+                            if result.is_ok() {
+                                return Ok(());
+                            }
 
-                            // If the signal failed, bring the UI back.
+                            // The signal failed, so bring the UI back.
                             terminal::enable_raw_mode()?;
                             execute!(out, EnterAlternateScreen, cursor::Hide)?;
                             app.finish_kill(result);
