@@ -133,7 +133,7 @@ The layout fits the terminal, so a frame never scrolls.
 | `k` | Kill the selected process (Processes tab, from the list or its detail screen) |
 | `y` / `K` / `n` | Confirm graceful stop / force kill / cancel the kill |
 | `r` | Refresh immediately |
-| `t` | Toggle the process tree (Processes tab) |
+| `t` | Toggle the process tree (Processes tab, on by default) |
 | `u` | Show only your own processes (Processes tab) |
 | `?` | Show or hide the list of all keys |
 | `q` / `Ctrl-C` | Quit |

@@ -171,7 +171,7 @@ impl Default for App {
             sort: SortKey::Cpu,
             descending: true,
             filter: String::new(),
-            tree: false,
+            tree: true,
             mine_only: false,
             help: false,
             refreshes: 0,
@@ -905,6 +905,12 @@ mod tests {
         assert_eq!(app.sort, SortKey::Memory);
         assert!(app.descending);
         assert_eq!(app.selected_process, Some(2));
+    }
+
+    #[test]
+    fn tree_view_is_on_by_default() {
+        let app = App::new();
+        assert!(app.tree);
     }
 
     #[test]
