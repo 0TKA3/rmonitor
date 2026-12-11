@@ -281,13 +281,13 @@ impl Renderer {
 
         let label_w = labels
             .iter()
-            .map(|label| label.chars().count())
+            .map(|label| format::text_width(label))
             .max()
             .unwrap_or(0)
             .clamp(8, 24);
         let size_w = sizes
             .iter()
-            .map(|size| size.chars().count())
+            .map(|size| format::text_width(size))
             .max()
             .unwrap_or(0);
         let base = 2 + label_w + 2 + size_w + 2 + 4;
@@ -326,9 +326,8 @@ impl Renderer {
             .skip(app.disk_list.offset)
             .take(rows)
         {
-            let label = format::truncate(&labels[index], label_w);
-            let label = format!("{label:<label_w$}");
-            let size = format!("{:>size_w$}", sizes[index]);
+            let label = format::pad_left(&format::truncate(&labels[index], label_w), label_w);
+            let size = format::pad_right(&sizes[index], size_w);
             let value = ratio(disk.percent);
             let percent = format!("{:>4}", format!("{:.0}%", disk.percent));
 
@@ -377,17 +376,15 @@ impl Renderer {
 
         let name_w = networks
             .iter()
-            .map(|network| network.name.chars().count())
+            .map(|network| format::text_width(&network.name))
             .max()
             .unwrap_or(0)
             .clamp(6, 12);
         let rate_w = networks
             .iter()
             .map(|network| {
-                format::rate(network.rx_per_sec)
-                    .chars()
-                    .count()
-                    .max(format::rate(network.tx_per_sec).chars().count())
+                format::text_width(&format::rate(network.rx_per_sec))
+                    .max(format::text_width(&format::rate(network.tx_per_sec)))
             })
             .max()
             .unwrap_or(8)
@@ -431,9 +428,9 @@ impl Renderer {
             .skip(app.network_list.offset)
             .take(rows)
         {
-            let name = format!("{:<name_w$}", format::truncate(&network.name, name_w));
-            let down = format!("{:>rate_w$}", format::rate(network.rx_per_sec));
-            let up = format!("{:>rate_w$}", format::rate(network.tx_per_sec));
+            let name = format::pad_left(&format::truncate(&network.name, name_w), name_w);
+            let down = format::pad_right(&format::rate(network.rx_per_sec), rate_w);
+            let up = format::pad_right(&format::rate(network.tx_per_sec), rate_w);
             let address = network
                 .addresses
                 .iter()
@@ -441,10 +438,8 @@ impl Renderer {
                 .or_else(|| network.addresses.first())
                 .cloned()
                 .unwrap_or_else(|| "-".to_string());
-            let address = format!(
-                "{:<address_w$}",
-                format::truncate(&address, address_w.max(1))
-            );
+            let address =
+                format::pad_left(&format::truncate(&address, address_w.max(1)), address_w);
 
             let row = if with_address {
                 format!("  {name}  {address}  {down}  {up}")
@@ -610,9 +605,9 @@ impl Renderer {
     fn title(&self, snapshot: &Snapshot, hint: Option<&str>, paused: bool) -> String {
         let hint = hint.unwrap_or("");
         let paused_label = "PAUSED";
-        let right_w = hint.chars().count()
+        let right_w = format::text_width(hint)
             + if paused {
-                paused_label.chars().count() + if hint.is_empty() { 0 } else { 3 }
+                format::text_width(paused_label) + if hint.is_empty() { 0 } else { 3 }
             } else {
                 0
             };
@@ -629,7 +624,7 @@ impl Renderer {
         line.push_str(&self.bold(&host));
 
         if right_w > 0 {
-            let left_w = 12 + host.chars().count();
+            let left_w = 12 + format::text_width(&host);
             let pad = self.width.saturating_sub(left_w + right_w);
             if pad >= 1 {
                 line.push_str(&" ".repeat(pad));
@@ -792,7 +787,7 @@ impl Renderer {
         }
         let info_w = infos
             .iter()
-            .map(|info| info.chars().count())
+            .map(|info| format::text_width(info))
             .max()
             .unwrap_or(0);
         let bar_w = available.saturating_sub(info_w).clamp(6, METRIC_BAR_MAX);
@@ -962,12 +957,12 @@ impl Renderer {
 
         let info_w = infos
             .iter()
-            .map(|info| info.chars().count())
+            .map(|info| format::text_width(info))
             .max()
             .unwrap_or(0);
         let label_w = labels
             .iter()
-            .map(|label| label.chars().count())
+            .map(|label| format::text_width(label))
             .max()
             .unwrap_or(0)
             .clamp(8, 20);
@@ -977,8 +972,7 @@ impl Renderer {
             .clamp(6, DISK_BAR_MAX);
 
         for ((disk, label), info) in shown.iter().zip(&labels).zip(&infos) {
-            let label = format::truncate(label, label_w);
-            let label = format!("{label:<label_w$}");
+            let label = format::pad_left(&format::truncate(label, label_w), label_w);
             let value = ratio(disk.percent);
             let _ = writeln!(
                 out,
@@ -995,14 +989,13 @@ impl Renderer {
 
         let name_w = networks
             .iter()
-            .map(|network| network.name.chars().count())
+            .map(|network| format::text_width(&network.name))
             .max()
             .unwrap_or(0)
             .clamp(6, 12);
 
         for network in networks {
-            let name = format::truncate(&network.name, name_w);
-            let name = format!("{name:<name_w$}");
+            let name = format::pad_left(&format::truncate(&network.name, name_w), name_w);
             let _ = writeln!(
                 out,
                 "  {}  ↓ {}  ↑ {}",
@@ -1622,7 +1615,7 @@ mod tests {
             .lines()
             .find(|line| line.trim_start().starts_with("CPU") && line.contains('%'))
             .unwrap();
-        assert!(cpu.chars().count() <= 60, "cpu line too wide: {cpu:?}");
+        assert!(format::text_width(cpu) <= 60, "cpu line too wide: {cpu:?}");
     }
 
     #[test]
@@ -1675,9 +1668,9 @@ mod tests {
         let output = Renderer::new(false, 80, usize::MAX).render(&sample(), Some("q quit · 1s"));
         for line in output.lines() {
             assert!(
-                line.chars().count() <= 79,
+                format::text_width(line) <= 79,
                 "line too long ({} chars): {line:?}",
-                line.chars().count()
+                format::text_width(line)
             );
         }
     }
@@ -1698,7 +1691,31 @@ mod tests {
 
         let output = Renderer::new(false, 80, usize::MAX).render(&snapshot, None);
         assert!(output.contains('…'));
-        assert!(output.lines().all(|line| line.chars().count() <= 79));
+        assert!(output.lines().all(|line| format::text_width(line) <= 79));
+    }
+
+    #[test]
+    fn wide_labels_do_not_shift_the_columns() {
+        let disks_row = |mount: &str| {
+            let mut snapshot = sample();
+            snapshot.disks[0].mount_point = mount.to_string();
+            let processes = process_list();
+            let mut app = App::new();
+            app.set_tab(Tab::Disks);
+            app.sync(&snapshot, &processes);
+            let output = Renderer::new(false, 80, 24)
+                .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+            let row = output
+                .lines()
+                .find(|line| line.contains("250 / 500 GiB"))
+                .expect("disk row is rendered")
+                .to_string();
+            format::text_width(&row)
+        };
+
+        // "日本" and "abcd" both take four columns and are padded to the same
+        // label width, so the rows must be exactly as wide.
+        assert_eq!(disks_row("/Volumes/日本"), disks_row("/Volumes/abcd"));
     }
 
     #[test]
@@ -1723,7 +1740,7 @@ mod tests {
                     .render_interactive(&snapshot, &processes, &mut app, "every 1s");
                 for line in output.lines() {
                     assert!(
-                        line.chars().count() < columns,
+                        format::text_width(line) < columns,
                         "tab {tab:?} columns {columns}: {line:?}"
                     );
                 }
@@ -1884,7 +1901,7 @@ mod tests {
     fn wraps_long_words_at_separators() {
         let path = "/Applications/Firefox.app/Contents/MacOS/Firefox";
         let lines = wrap_text(path, 20);
-        assert!(lines.iter().all(|line| line.chars().count() <= 20));
+        assert!(lines.iter().all(|line| format::text_width(line) <= 20));
         assert_eq!(lines.join(""), path);
     }
 
@@ -1988,7 +2005,7 @@ mod tests {
         assert!(header.ends_with("PAUSED · every 1s"), "{header}");
         assert!(output.contains("p: resume"));
         assert!(output.contains("→: details"));
-        assert!(output.lines().all(|line| line.chars().count() <= 89));
+        assert!(output.lines().all(|line| format::text_width(line) <= 89));
     }
 
     #[test]

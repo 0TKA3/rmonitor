@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use unicode_truncate::{Alignment, UnicodeTruncateStr};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
@@ -130,6 +131,7 @@ pub fn text_width(text: &str) -> usize {
 }
 
 /// Truncate to `max_cols` terminal columns, appending an ellipsis when cut.
+/// The cut never lands inside a grapheme cluster.
 pub fn truncate(text: &str, max_cols: usize) -> String {
     if max_cols == 0 {
         return String::new();
@@ -141,18 +143,18 @@ pub fn truncate(text: &str, max_cols: usize) -> String {
         return "…".to_string();
     }
 
-    let mut out = String::new();
-    let mut used = 0;
-    for ch in text.chars() {
-        let width = char_width(ch);
-        if used + width > max_cols - 1 {
-            break;
-        }
-        out.push(ch);
-        used += width;
-    }
-    out.push('…');
-    out
+    let (start, _) = text.unicode_truncate(max_cols - 1);
+    format!("{start}…")
+}
+
+/// Pad `text` to `cols` terminal columns on the right.
+pub fn pad_left(text: &str, cols: usize) -> String {
+    text.unicode_pad(cols, Alignment::Left, false).into_owned()
+}
+
+/// Pad `text` to `cols` terminal columns on the left.
+pub fn pad_right(text: &str, cols: usize) -> String {
+    text.unicode_pad(cols, Alignment::Right, false).into_owned()
 }
 
 #[cfg(test)]
@@ -232,6 +234,14 @@ mod tests {
         assert_eq!(text_width("e\u{301}"), 1);
         assert_eq!(char_width('\u{301}'), 0);
         assert_eq!(truncate("e\u{301}clair", 2), "e\u{301}…");
+    }
+
+    #[test]
+    fn pads_by_display_columns() {
+        assert_eq!(pad_left("ab", 4), "ab  ");
+        assert_eq!(pad_right("ab", 4), "  ab");
+        assert_eq!(text_width(&pad_left("日本", 5)), 5);
+        assert_eq!(text_width(&pad_right("ab", 5)), 5);
     }
 
     #[test]
