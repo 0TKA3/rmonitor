@@ -12,6 +12,7 @@ fn json_snapshot_has_core_sections() {
     let value: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("stdout is valid JSON");
 
+    assert_eq!(value["schema_version"], 1);
     assert!(value["cpu"]["logical_cores"].as_u64().unwrap() >= 1);
     assert!(value["memory"]["total"].as_u64().unwrap() > 0);
     assert!(value["processes"]["total"].as_u64().unwrap() > 0);

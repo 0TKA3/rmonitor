@@ -603,6 +603,7 @@ mod tests {
 
     fn snapshot() -> Snapshot {
         Snapshot {
+            schema_version: SCHEMA_VERSION,
             timestamp: 0,
             uptime_secs: 100,
             host: HostInfo {

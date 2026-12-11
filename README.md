@@ -185,6 +185,7 @@ logging. Use `--snapshot` if you want just one frame instead of a stream.
 
 ```json
 {
+  "schema_version": 1,
   "timestamp": 1796972649,
   "uptime_secs": 242438,
   "host": { "hostname": "...", "os": "...", "kernel": "...", "arch": "..." },
@@ -213,7 +214,8 @@ logging. Use `--snapshot` if you want just one frame instead of a stream.
 ```
 
 All sizes are in bytes and CPU percentages are `0..100` per core, so a process
-using several cores can exceed 100.
+using several cores can exceed 100. `schema_version` changes only when a field
+is renamed or removed; new fields are added without a bump.
 
 ## What gets monitored
 

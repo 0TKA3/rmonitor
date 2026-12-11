@@ -8,9 +8,13 @@ use sysinfo::{
 
 use crate::format;
 
+/// Version of the JSON layout; bumped when a field is renamed or removed.
+pub const SCHEMA_VERSION: u32 = 1;
+
 /// A complete point-in-time view of the machine.
 #[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
+    pub schema_version: u32,
     /// Unix timestamp of the sample.
     pub timestamp: u64,
     pub uptime_secs: u64,
@@ -368,6 +372,7 @@ impl Collector {
         disks.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
 
         Snapshot {
+            schema_version: SCHEMA_VERSION,
             timestamp: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|duration| duration.as_secs())

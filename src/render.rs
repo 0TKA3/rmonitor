@@ -1399,6 +1399,7 @@ mod tests {
 
     fn sample() -> Snapshot {
         Snapshot {
+            schema_version: SCHEMA_VERSION,
             timestamp: 1_700_000_000,
             uptime_secs: 90_061,
             host: HostInfo {
