@@ -318,12 +318,16 @@ impl Collector {
         self.process_io_at = io_now;
         let process_count = processes.len();
 
-        processes.sort_by(|a, b| b.cpu_percent.total_cmp(&a.cpu_percent));
+        processes.sort_by(|a, b| {
+            b.cpu_percent
+                .total_cmp(&a.cpu_percent)
+                .then_with(|| a.pid.cmp(&b.pid))
+        });
         let by_cpu = processes.iter().take(self.top).cloned().collect();
 
-        let mut by_memory = processes.clone();
-        by_memory.sort_by(|a, b| b.memory.cmp(&a.memory));
-        by_memory.truncate(self.top);
+        let mut ranked = processes.iter().collect::<Vec<_>>();
+        ranked.sort_by(|a, b| b.memory.cmp(&a.memory).then_with(|| a.pid.cmp(&b.pid)));
+        let by_memory = ranked.into_iter().take(self.top).cloned().collect();
 
         self.processes = processes;
 

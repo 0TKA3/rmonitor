@@ -337,11 +337,12 @@ impl App {
                 SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
                 SortKey::Pid => a.pid.cmp(&b.pid),
             };
-            if self.descending {
+            let order = if self.descending {
                 order.reverse()
             } else {
                 order
-            }
+            };
+            order.then_with(|| a.pid.cmp(&b.pid))
         });
     }
 
@@ -827,6 +828,24 @@ mod tests {
             .map(|process| process.name.clone())
             .collect::<Vec<_>>();
         assert_eq!(order, ["alpha", "beta", "gamma"]);
+    }
+
+    #[test]
+    fn equal_values_keep_a_stable_pid_order() {
+        let list = vec![
+            process(30, "c", 5.0, 10),
+            process(10, "a", 5.0, 10),
+            process(20, "b", 5.0, 10),
+        ];
+        let mut app = App::new();
+        app.sort = SortKey::Cpu;
+        app.descending = true;
+        let order = app
+            .sorted_processes(&list)
+            .into_iter()
+            .map(|process| process.pid)
+            .collect::<Vec<_>>();
+        assert_eq!(order, [10, 20, 30]);
     }
 
     #[test]
