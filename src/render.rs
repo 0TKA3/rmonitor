@@ -13,6 +13,7 @@ const MAX_NETWORKS: usize = 4;
 const PID_W: usize = 7;
 const CPU_W: usize = 7;
 const MEM_W: usize = 9;
+const RATE_W: usize = 10;
 const TAB_MIN_WIDTH: usize = 46;
 
 const CYAN: &str = "36";
@@ -855,13 +856,16 @@ impl Renderer {
             let pid = format!("{:>pw$}", process.pid, pw = PID_W);
             let _ = writeln!(
                 out,
-                "  {}  {:>cw$.1}  {:>mw$}  {}",
+                "  {}  {:>cw$.1}  {:>mw$}  {:>rw$}  {:>rw$}  {}",
                 self.dim(&pid),
                 process.cpu_percent,
                 format::bytes(process.memory),
+                format::rate(process.disk_read_per_sec),
+                format::rate(process.disk_written_per_sec),
                 name,
                 cw = CPU_W,
-                mw = MEM_W
+                mw = MEM_W,
+                rw = RATE_W
             );
         }
     }
@@ -1045,7 +1049,7 @@ impl Renderer {
     }
 
     fn process_name_width(&self) -> usize {
-        let fixed = 2 + PID_W + 2 + CPU_W + 2 + MEM_W + 2;
+        let fixed = 2 + PID_W + 2 + CPU_W + 2 + MEM_W + 2 + RATE_W + 2 + RATE_W + 2;
         self.width.saturating_sub(fixed).max(6)
     }
 
@@ -1150,26 +1154,32 @@ fn bar_chars(value: f32, width: usize) -> String {
 
 fn process_header() -> String {
     format!(
-        "  {:>pw$}  {:>cw$}  {:>mw$}  NAME",
+        "  {:>pw$}  {:>cw$}  {:>mw$}  {:>rw$}  {:>rw$}  NAME",
         "PID",
         "CPU%",
         "MEM",
+        "READ/s",
+        "WRITE/s",
         pw = PID_W,
         cw = CPU_W,
-        mw = MEM_W
+        mw = MEM_W,
+        rw = RATE_W
     )
 }
 
 fn process_row(process: &ProcessInfo, name: &str, name_w: usize) -> String {
     format!(
-        "  {:>pw$}  {:>cw$.1}  {:>mw$}  {}",
+        "  {:>pw$}  {:>cw$.1}  {:>mw$}  {:>rw$}  {:>rw$}  {}",
         process.pid,
         process.cpu_percent,
         format::bytes(process.memory),
+        format::rate(process.disk_read_per_sec),
+        format::rate(process.disk_written_per_sec),
         format::truncate(name, name_w),
         pw = PID_W,
         cw = CPU_W,
-        mw = MEM_W
+        mw = MEM_W,
+        rw = RATE_W
     )
 }
 
@@ -1375,6 +1385,8 @@ mod tests {
                         disk_read: index as u64 * 10 * MIB,
                         disk_written: index as u64 * 4 * MIB,
                         parent: None,
+                        disk_read_per_sec: 0.0,
+                        disk_written_per_sec: 0.0,
                     })
                     .collect(),
                 by_memory: Vec::new(),
@@ -1774,6 +1786,8 @@ mod tests {
                 disk_read: 0,
                 disk_written: 0,
                 parent: None,
+                disk_read_per_sec: 0.0,
+                disk_written_per_sec: 0.0,
             });
         }
         let mut app = App::new();

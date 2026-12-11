@@ -318,8 +318,8 @@ impl App {
             let order = match self.sort {
                 SortKey::Cpu => a.cpu_percent.total_cmp(&b.cpu_percent),
                 SortKey::Memory => a.memory.cmp(&b.memory),
-                SortKey::DiskRead => a.disk_read.cmp(&b.disk_read),
-                SortKey::DiskWrite => a.disk_written.cmp(&b.disk_written),
+                SortKey::DiskRead => a.disk_read_per_sec.total_cmp(&b.disk_read_per_sec),
+                SortKey::DiskWrite => a.disk_written_per_sec.total_cmp(&b.disk_written_per_sec),
                 SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
                 SortKey::Pid => a.pid.cmp(&b.pid),
             };
@@ -642,6 +642,8 @@ mod tests {
             disk_read: 0,
             disk_written: 0,
             parent: None,
+            disk_read_per_sec: 0.0,
+            disk_written_per_sec: 0.0,
         }
     }
 
@@ -823,6 +825,8 @@ mod tests {
                 disk_read: 30,
                 disk_written: 5,
                 parent: None,
+                disk_read_per_sec: 30.0,
+                disk_written_per_sec: 5.0,
             },
             ProcessInfo {
                 pid: 2,
@@ -832,6 +836,8 @@ mod tests {
                 disk_read: 10,
                 disk_written: 50,
                 parent: None,
+                disk_read_per_sec: 10.0,
+                disk_written_per_sec: 50.0,
             },
             ProcessInfo {
                 pid: 3,
@@ -841,6 +847,8 @@ mod tests {
                 disk_read: 20,
                 disk_written: 20,
                 parent: None,
+                disk_read_per_sec: 20.0,
+                disk_written_per_sec: 20.0,
             },
         ];
         let mut app = App::new();

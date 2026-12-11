@@ -99,6 +99,8 @@ pub struct ProcessInfo {
     pub memory: u64,
     pub disk_read: u64,
     pub disk_written: u64,
+    pub disk_read_per_sec: f64,
+    pub disk_written_per_sec: f64,
     pub parent: Option<u32>,
 }
 
@@ -140,6 +142,8 @@ pub struct Collector {
     networks: Networks,
     net_baseline: HashMap<String, (u64, u64)>,
     net_baseline_at: Instant,
+    process_io: HashMap<u32, (u64, u64)>,
+    process_io_at: Instant,
     host: HostInfo,
     top: usize,
     processes: Vec<ProcessInfo>,
@@ -157,7 +161,19 @@ impl Collector {
         // sample needs to be followed by a second one after a short delay.
         // `new_all` provides that first sample; the first `snapshot` call is
         // the second one, taken once the priming delay has elapsed.
+        let process_io_at = Instant::now();
         let sys = System::new_all();
+        let process_io = sys
+            .processes()
+            .iter()
+            .map(|(pid, process)| {
+                let disk = process.disk_usage();
+                (
+                    pid.as_u32(),
+                    (disk.total_read_bytes, disk.total_written_bytes),
+                )
+            })
+            .collect();
         std::thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
 
         let host = HostInfo {
@@ -178,6 +194,8 @@ impl Collector {
             networks,
             net_baseline,
             net_baseline_at,
+            process_io,
+            process_io_at,
             host,
             top: top.max(1),
             processes: Vec::new(),
@@ -257,19 +275,38 @@ impl Collector {
             .filter(|brand| !brand.is_empty())
             .unwrap_or_else(|| "unknown CPU".to_string());
 
+        let io_now = Instant::now();
+        let io_elapsed = io_now
+            .duration_since(self.process_io_at)
+            .as_secs_f64()
+            .max(0.001);
+        let mut process_io = HashMap::with_capacity(self.sys.processes().len());
         let mut processes = Vec::with_capacity(self.sys.processes().len());
         for (pid, process) in self.sys.processes() {
+            let pid = pid.as_u32();
             let disk = process.disk_usage();
+            let (prev_read, prev_written) = self
+                .process_io
+                .get(&pid)
+                .copied()
+                .unwrap_or((disk.total_read_bytes, disk.total_written_bytes));
+            process_io.insert(pid, (disk.total_read_bytes, disk.total_written_bytes));
             processes.push(ProcessInfo {
-                pid: pid.as_u32(),
-                name: process_display_name(process, pid.as_u32()),
+                pid,
+                name: process_display_name(process, pid),
                 cpu_percent: process.cpu_usage(),
                 memory: process.memory(),
                 disk_read: disk.total_read_bytes,
                 disk_written: disk.total_written_bytes,
+                disk_read_per_sec: disk.total_read_bytes.saturating_sub(prev_read) as f64
+                    / io_elapsed,
+                disk_written_per_sec: disk.total_written_bytes.saturating_sub(prev_written) as f64
+                    / io_elapsed,
                 parent: process.parent().map(|parent| parent.as_u32()),
             });
         }
+        self.process_io = process_io;
+        self.process_io_at = io_now;
         let process_count = processes.len();
 
         processes.sort_by(|a, b| b.cpu_percent.total_cmp(&a.cpu_percent));
