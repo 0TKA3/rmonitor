@@ -481,6 +481,7 @@ dependencies = [
 name = "rmonitor"
 version = "0.1.0"
 dependencies = [
+ "anstyle-query",
  "anyhow",
  "clap",
  "crossterm",

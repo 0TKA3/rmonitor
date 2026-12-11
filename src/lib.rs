@@ -35,13 +35,45 @@ fn write_stdout(text: &str) -> Result<()> {
 pub fn run() -> Result<()> {
     let cli = cli::Cli::parse();
     let stdout_is_tty = std::io::stdout().is_terminal();
-    let color = !cli.no_color && stdout_is_tty;
+    let color = use_color(cli.no_color, stdout_is_tty);
 
     if cli.one_shot() {
         snapshot(&cli, color, stdout_is_tty)
     } else {
         watch::run(cli.interval, cli.top as usize, color, cli.ascii)
     }
+}
+
+/// Standard color policy: the command-line flag wins, then `NO_COLOR`, then
+/// `CLICOLOR_FORCE`/`CLICOLOR`, and finally the terminal itself.
+fn use_color(no_color_flag: bool, stdout_is_tty: bool) -> bool {
+    let env = ColorEnv {
+        no_color: anstyle_query::no_color(),
+        clicolor: anstyle_query::clicolor(),
+        clicolor_force: anstyle_query::clicolor_force(),
+        term_supports: anstyle_query::term_supports_color(),
+    };
+    color_enabled(no_color_flag, stdout_is_tty, env)
+}
+
+struct ColorEnv {
+    no_color: bool,
+    clicolor: Option<bool>,
+    clicolor_force: bool,
+    term_supports: bool,
+}
+
+fn color_enabled(no_color_flag: bool, stdout_is_tty: bool, env: ColorEnv) -> bool {
+    if no_color_flag || env.no_color {
+        return false;
+    }
+    if env.clicolor_force {
+        return true;
+    }
+    if env.clicolor == Some(false) {
+        return false;
+    }
+    stdout_is_tty && env.term_supports
 }
 
 fn snapshot(cli: &cli::Cli, color: bool, stdout_is_tty: bool) -> Result<()> {
@@ -55,5 +87,55 @@ fn snapshot(cli: &cli::Cli, color: bool, stdout_is_tty: bool) -> Result<()> {
         let width = if stdout_is_tty { terminal_size().0 } else { 80 };
         let renderer = render::Renderer::new(color, width, usize::MAX).ascii(cli.ascii);
         write_stdout(&renderer.render(&snapshot, None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(no_color: bool, clicolor: Option<bool>, force: bool, supports: bool) -> ColorEnv {
+        ColorEnv {
+            no_color,
+            clicolor,
+            clicolor_force: force,
+            term_supports: supports,
+        }
+    }
+
+    #[test]
+    fn color_flag_wins_over_the_environment() {
+        assert!(!color_enabled(
+            true,
+            true,
+            env(false, Some(true), true, true)
+        ));
+        assert!(!color_enabled(true, true, env(false, None, false, true)));
+    }
+
+    #[test]
+    fn no_color_and_clicolor_disable_colors() {
+        assert!(!color_enabled(false, true, env(true, None, false, true)));
+        assert!(!color_enabled(
+            false,
+            true,
+            env(false, Some(false), false, true)
+        ));
+    }
+
+    #[test]
+    fn force_enables_colors_even_without_a_terminal() {
+        assert!(color_enabled(false, false, env(false, None, true, false)));
+    }
+
+    #[test]
+    fn colors_need_a_terminal_that_supports_them() {
+        assert!(color_enabled(
+            false,
+            true,
+            env(false, Some(true), false, true)
+        ));
+        assert!(!color_enabled(false, false, env(false, None, false, true)));
+        assert!(!color_enabled(false, true, env(false, None, false, false)));
     }
 }

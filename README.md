@@ -99,6 +99,10 @@ Options:
   -V, --version
 ```
 
+Colors follow the usual CLI conventions: `--no-color` wins, then `NO_COLOR`,
+then `CLICOLOR_FORCE` / `CLICOLOR`, and finally the terminal. Output that is not
+a terminal is plain text.
+
 `rmonitor` starts the interactive view by default. Examples:
 
 ```sh

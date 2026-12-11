@@ -8,6 +8,7 @@ description = "A small, fast system monitor for the terminal"
 license = "MIT"
 
 [dependencies]
+anstyle-query = "1"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 crossterm = "0.29.0"
