@@ -108,6 +108,14 @@ pub fn interval(value: Duration) -> String {
     }
 }
 
+/// Replace control characters (escape sequences, newlines, tabs) so that text
+/// taken from the system cannot change the terminal's state or break the layout.
+pub fn sanitize(text: &str) -> String {
+    text.chars()
+        .map(|ch| if ch.is_control() { '?' } else { ch })
+        .collect()
+}
+
 /// Terminal columns used by a character: two for common wide (CJK, emoji)
 /// characters, one otherwise.
 pub fn char_width(ch: char) -> usize {
@@ -231,6 +239,13 @@ mod tests {
         assert_eq!(text_width("abc"), 3);
         assert_eq!(text_width("日本"), 4);
         assert_eq!(truncate("日本語テキスト", 5), "日本…");
+    }
+
+    #[test]
+    fn sanitizes_control_characters() {
+        assert_eq!(sanitize("plain name"), "plain name");
+        assert_eq!(sanitize("evil\x1b[31mred"), "evil?[31mred");
+        assert_eq!(sanitize("two\nlines\tand tab"), "two?lines?and tab");
     }
 
     #[test]

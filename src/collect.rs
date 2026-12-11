@@ -6,6 +6,8 @@ use sysinfo::{
     Disks, MINIMUM_CPU_UPDATE_INTERVAL, Networks, Pid, ProcessesToUpdate, System, Users,
 };
 
+use crate::format;
+
 /// A complete point-in-time view of the machine.
 #[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
@@ -344,9 +346,9 @@ impl Collector {
                 let used = total.saturating_sub(available);
                 let usage = disk.usage();
                 DiskInfo {
-                    name: disk.name().to_string_lossy().into_owned(),
-                    file_system: disk.file_system().to_string_lossy().into_owned(),
-                    mount_point: disk.mount_point().to_string_lossy().into_owned(),
+                    name: format::sanitize(&disk.name().to_string_lossy()),
+                    file_system: format::sanitize(&disk.file_system().to_string_lossy()),
+                    mount_point: format::sanitize(&disk.mount_point().to_string_lossy()),
                     kind: disk.kind().to_string(),
                     removable: disk.is_removable(),
                     read_only: disk.is_read_only(),
@@ -409,15 +411,17 @@ impl Collector {
     /// Collect extra fields for the process detail screen.
     pub fn process_detail(&self, pid: u32) -> Option<ProcessDetail> {
         let process = self.sys.process(Pid::from_u32(pid))?;
-        let command = process
-            .cmd()
-            .iter()
-            .map(|part| part.to_string_lossy())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let command = format::sanitize(
+            &process
+                .cmd()
+                .iter()
+                .map(|part| part.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
         let exe = process
             .exe()
-            .map(|path| path.to_string_lossy().into_owned());
+            .map(|path| format::sanitize(&path.to_string_lossy()));
 
         Some(ProcessDetail {
             pid,
@@ -480,14 +484,14 @@ impl Collector {
 }
 
 fn process_display_name(process: &sysinfo::Process, pid: u32) -> String {
-    let name = process.name().to_string_lossy().trim().to_string();
+    let name = format::sanitize(process.name().to_string_lossy().trim());
     if !name.is_empty() {
         return name;
     }
     process
         .exe()
         .and_then(|path| path.file_name())
-        .map(|name| name.to_string_lossy().into_owned())
+        .map(|name| format::sanitize(&name.to_string_lossy()))
         .unwrap_or_else(|| format!("pid {pid}"))
 }
 
