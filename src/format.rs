@@ -108,19 +108,55 @@ pub fn interval(value: Duration) -> String {
     }
 }
 
-/// Truncate to `max_chars` characters, appending an ellipsis when cut.
-pub fn truncate(text: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
+/// Terminal columns used by a character: two for common wide (CJK, emoji)
+/// characters, one otherwise.
+pub fn char_width(ch: char) -> usize {
+    match ch as u32 {
+        0x1100..=0x115F
+        | 0x2E80..=0x303E
+        | 0x3041..=0x33FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xA000..=0xA4CF
+        | 0xAC00..=0xD7A3
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x1F300..=0x1F64F
+        | 0x1F900..=0x1F9FF
+        | 0x20000..=0x3FFFD => 2,
+        _ => 1,
+    }
+}
+
+/// Terminal columns used by `text`.
+pub fn text_width(text: &str) -> usize {
+    text.chars().map(char_width).sum()
+}
+
+/// Truncate to `max_cols` terminal columns, appending an ellipsis when cut.
+pub fn truncate(text: &str, max_cols: usize) -> String {
+    if max_cols == 0 {
         return String::new();
     }
-    if text.chars().count() <= max_chars {
+    if text_width(text) <= max_cols {
         return text.to_string();
     }
-    if max_chars == 1 {
+    if max_cols == 1 {
         return "…".to_string();
     }
 
-    let mut out: String = text.chars().take(max_chars - 1).collect();
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let width = char_width(ch);
+        if used + width > max_cols - 1 {
+            break;
+        }
+        out.push(ch);
+        used += width;
+    }
     out.push('…');
     out
 }
@@ -188,6 +224,13 @@ mod tests {
         assert_eq!(interval(Duration::from_millis(500)), "500ms");
         assert_eq!(interval(Duration::from_secs(1)), "1s");
         assert_eq!(interval(Duration::from_millis(1500)), "1.5s");
+    }
+
+    #[test]
+    fn measures_wide_characters() {
+        assert_eq!(text_width("abc"), 3);
+        assert_eq!(text_width("日本"), 4);
+        assert_eq!(truncate("日本語テキスト", 5), "日本…");
     }
 
     #[test]

@@ -1116,7 +1116,8 @@ impl Renderer {
     }
 
     fn highlight(&self, plain: &str) -> String {
-        let padded = format!("{plain:<width$}", width = self.width);
+        let padding = " ".repeat(self.width.saturating_sub(format::text_width(plain)));
+        let padded = format!("{plain}{padding}");
         if self.color {
             self.paint("7;1", &padded)
         } else {
@@ -1175,14 +1176,15 @@ fn clip_visible(line: &str, width: usize) -> String {
             }
             continue;
         }
-        if visible == width {
+        let ch_width = format::char_width(ch);
+        if visible + ch_width > width {
             if out.contains('\x1b') {
                 out.push_str("\x1b[0m");
             }
             break;
         }
         out.push(ch);
-        visible += 1;
+        visible += ch_width;
     }
     out
 }
@@ -1766,6 +1768,12 @@ mod tests {
         assert!(output.contains("en0"));
         assert!(output.contains("utun9"));
         assert!(!output.contains("lo0"));
+    }
+
+    #[test]
+    fn clips_wide_characters_by_columns() {
+        assert_eq!(clip_visible("日本語", 3), "日");
+        assert_eq!(clip_visible("日本語", 4), "日本");
     }
 
     #[test]
