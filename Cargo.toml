@@ -2,7 +2,8 @@
 name = "rmonitor"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
+default-run = "rmonitor"
 description = "A small, fast system monitor for the terminal"
 license = "MIT"
 
