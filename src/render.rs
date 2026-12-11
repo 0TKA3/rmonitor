@@ -187,6 +187,9 @@ impl Renderer {
         if app.tree {
             title.push_str(&self.dim(" · tree"));
         }
+        if app.mine_only {
+            title.push_str(&self.dim(" · mine"));
+        }
         if !app.filter.is_empty() {
             let filter = format::truncate(&app.filter, 24);
             let cursor = if app.searching { "▏" } else { "" };
@@ -696,7 +699,7 @@ impl Renderer {
             }
             (Tab::Processes, false) => {
                 format!(
-                    "↑↓: select · →: details · k: kill · t: tree · /: search · s: sort · {pause} · q: quit"
+                    "↑↓: select · →: details · k: kill · t: tree · u: mine · /: search · s: sort · {pause} · q: quit"
                 )
             }
             (Tab::Disks, false) | (Tab::Network, false) => {
@@ -1390,6 +1393,7 @@ mod tests {
                         disk_read: index as u64 * 10 * MIB,
                         disk_written: index as u64 * 4 * MIB,
                         parent: None,
+                        user: String::new(),
                         disk_read_per_sec: 0.0,
                         disk_written_per_sec: 0.0,
                     })
@@ -1805,6 +1809,7 @@ mod tests {
                 disk_read: 0,
                 disk_written: 0,
                 parent: None,
+                user: String::new(),
                 disk_read_per_sec: 0.0,
                 disk_written_per_sec: 0.0,
             });

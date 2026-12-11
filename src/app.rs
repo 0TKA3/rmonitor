@@ -144,6 +144,8 @@ pub struct App {
     pub descending: bool,
     pub filter: String,
     pub tree: bool,
+    pub mine_only: bool,
+    pub current_user: String,
     pub searching: bool,
     pub confirm_kill: bool,
     pub kill_pid: Option<u32>,
@@ -168,6 +170,8 @@ impl Default for App {
             descending: true,
             filter: String::new(),
             tree: false,
+            mine_only: false,
+            current_user: std::env::var("USER").unwrap_or_default(),
             searching: false,
             confirm_kill: false,
             kill_pid: None,
@@ -299,6 +303,7 @@ impl App {
                 process.name.to_lowercase().contains(&needle)
                     || (!pid_needle.is_empty() && process.pid.to_string().contains(pid_needle))
             })
+            .filter(|process| !self.mine_only || process.user == self.current_user)
             .collect::<Vec<_>>();
         self.sort_processes(&mut list);
         if self.tree {
@@ -310,6 +315,11 @@ impl App {
 
     pub fn toggle_tree(&mut self, processes: &[ProcessInfo]) {
         self.tree = !self.tree;
+        self.sync_process_selection(processes);
+    }
+
+    pub fn toggle_mine(&mut self, processes: &[ProcessInfo]) {
+        self.mine_only = !self.mine_only;
         self.sync_process_selection(processes);
     }
 
@@ -642,6 +652,7 @@ mod tests {
             disk_read: 0,
             disk_written: 0,
             parent: None,
+            user: String::new(),
             disk_read_per_sec: 0.0,
             disk_written_per_sec: 0.0,
         }
@@ -825,6 +836,7 @@ mod tests {
                 disk_read: 30,
                 disk_written: 5,
                 parent: None,
+                user: String::new(),
                 disk_read_per_sec: 30.0,
                 disk_written_per_sec: 5.0,
             },
@@ -836,6 +848,7 @@ mod tests {
                 disk_read: 10,
                 disk_written: 50,
                 parent: None,
+                user: String::new(),
                 disk_read_per_sec: 10.0,
                 disk_written_per_sec: 50.0,
             },
@@ -847,6 +860,7 @@ mod tests {
                 disk_read: 20,
                 disk_written: 20,
                 parent: None,
+                user: String::new(),
                 disk_read_per_sec: 20.0,
                 disk_written_per_sec: 20.0,
             },
@@ -922,6 +936,24 @@ mod tests {
         app.tree = true;
 
         assert_eq!(app.visible_rows(&list).len(), 2);
+    }
+
+    #[test]
+    fn mine_filter_keeps_only_the_current_user() {
+        let mut list = vec![process(1, "a", 0.0, 0), process(2, "b", 0.0, 0)];
+        list[0].user = "alice".to_string();
+        list[1].user = "root".to_string();
+        let mut app = App::new();
+        app.current_user = "alice".to_string();
+        assert_eq!(app.visible_processes(&list).len(), 2);
+
+        app.toggle_mine(&list);
+        let pids = app
+            .visible_processes(&list)
+            .into_iter()
+            .map(|process| process.pid)
+            .collect::<Vec<_>>();
+        assert_eq!(pids, [1]);
     }
 
     #[test]

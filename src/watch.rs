@@ -235,6 +235,10 @@ fn handle_key(
             app.toggle_tree(processes);
             KeyAction::Handled
         }
+        Char('u') if app.tab == AppTab::Processes && !app.detail => {
+            app.toggle_mine(processes);
+            KeyAction::Handled
+        }
         Char('/') if app.tab == AppTab::Processes && !app.detail => {
             app.start_search();
             KeyAction::Handled

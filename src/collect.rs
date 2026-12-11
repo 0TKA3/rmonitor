@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use sysinfo::{Disks, MINIMUM_CPU_UPDATE_INTERVAL, Networks, Pid, ProcessesToUpdate, System};
+use sysinfo::{
+    Disks, MINIMUM_CPU_UPDATE_INTERVAL, Networks, Pid, ProcessesToUpdate, System, Users,
+};
 
 /// A complete point-in-time view of the machine.
 #[derive(Debug, Clone, Serialize)]
@@ -102,6 +104,7 @@ pub struct ProcessInfo {
     pub disk_read_per_sec: f64,
     pub disk_written_per_sec: f64,
     pub parent: Option<u32>,
+    pub user: String,
 }
 
 /// Extra information shown on the process detail screen.
@@ -144,6 +147,7 @@ pub struct Collector {
     net_baseline_at: Instant,
     process_io: HashMap<u32, (u64, u64)>,
     process_io_at: Instant,
+    users: Users,
     host: HostInfo,
     top: usize,
     processes: Vec<ProcessInfo>,
@@ -196,6 +200,7 @@ impl Collector {
             net_baseline_at,
             process_io,
             process_io_at,
+            users: Users::new_with_refreshed_list(),
             host,
             top: top.max(1),
             processes: Vec::new(),
@@ -303,6 +308,10 @@ impl Collector {
                 disk_written_per_sec: disk.total_written_bytes.saturating_sub(prev_written) as f64
                     / io_elapsed,
                 parent: process.parent().map(|parent| parent.as_u32()),
+                user: process
+                    .user_id()
+                    .and_then(|uid| self.users.get_user_by_id(uid))
+                    .map_or_else(String::new, |user| user.name().to_string()),
             });
         }
         self.process_io = process_io;
