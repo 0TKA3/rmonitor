@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use crate::collect::{DiskInfo, NetworkInfo, ProcessDetail, ProcessInfo, Snapshot, tab_networks};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -141,6 +143,7 @@ pub struct App {
     pub sort: SortKey,
     pub descending: bool,
     pub filter: String,
+    pub tree: bool,
     pub searching: bool,
     pub confirm_kill: bool,
     pub kill_pid: Option<u32>,
@@ -164,6 +167,7 @@ impl Default for App {
             sort: SortKey::Cpu,
             descending: true,
             filter: String::new(),
+            tree: false,
             searching: false,
             confirm_kill: false,
             kill_pid: None,
@@ -276,6 +280,14 @@ impl App {
 
     /// Processes matching the search filter, in the current sort order.
     pub fn visible_processes<'a>(&self, processes: &'a [ProcessInfo]) -> Vec<&'a ProcessInfo> {
+        self.visible_rows(processes)
+            .into_iter()
+            .map(|(process, _)| process)
+            .collect()
+    }
+
+    /// Visible processes with their depth in the tree view (0 for a flat list).
+    pub fn visible_rows<'a>(&self, processes: &'a [ProcessInfo]) -> Vec<(&'a ProcessInfo, usize)> {
         let needle = self.filter.to_lowercase();
         let pid_needle = self.filter.trim();
         let mut list = processes
@@ -289,7 +301,16 @@ impl App {
             })
             .collect::<Vec<_>>();
         self.sort_processes(&mut list);
-        list
+        if self.tree {
+            tree_rows(list)
+        } else {
+            list.into_iter().map(|process| (process, 0)).collect()
+        }
+    }
+
+    pub fn toggle_tree(&mut self, processes: &[ProcessInfo]) {
+        self.tree = !self.tree;
+        self.sync_process_selection(processes);
     }
 
     fn sort_processes(&self, list: &mut [&ProcessInfo]) {
@@ -477,6 +498,51 @@ impl App {
     }
 }
 
+/// Arrange sorted processes as a tree. Children follow their parent and keep
+/// their sort order; a process whose parent is not in the list becomes a root.
+fn tree_rows(sorted: Vec<&ProcessInfo>) -> Vec<(&ProcessInfo, usize)> {
+    let visible = sorted
+        .iter()
+        .map(|process| process.pid)
+        .collect::<HashSet<_>>();
+    let mut children: HashMap<u32, Vec<&ProcessInfo>> = HashMap::new();
+    let mut roots = Vec::new();
+    for &process in &sorted {
+        match process.parent {
+            Some(parent) if parent != process.pid && visible.contains(&parent) => {
+                children.entry(parent).or_default().push(process);
+            }
+            _ => roots.push(process),
+        }
+    }
+
+    let mut rows = Vec::with_capacity(sorted.len());
+    let mut seen = HashSet::new();
+    let mut stack = roots
+        .iter()
+        .rev()
+        .map(|process| (*process, 0))
+        .collect::<Vec<_>>();
+    while let Some((process, depth)) = stack.pop() {
+        if !seen.insert(process.pid) {
+            continue;
+        }
+        rows.push((process, depth));
+        if let Some(kids) = children.get(&process.pid) {
+            stack.extend(kids.iter().rev().map(|kid| (*kid, depth + 1)));
+        }
+    }
+
+    // Processes in a parent cycle are unreachable from any root; keep them.
+    rows.extend(
+        sorted
+            .into_iter()
+            .filter(|process| !seen.contains(&process.pid))
+            .map(|process| (process, 0)),
+    );
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -575,6 +641,7 @@ mod tests {
             memory,
             disk_read: 0,
             disk_written: 0,
+            parent: None,
         }
     }
 
@@ -755,6 +822,7 @@ mod tests {
                 memory: 0,
                 disk_read: 30,
                 disk_written: 5,
+                parent: None,
             },
             ProcessInfo {
                 pid: 2,
@@ -763,6 +831,7 @@ mod tests {
                 memory: 0,
                 disk_read: 10,
                 disk_written: 50,
+                parent: None,
             },
             ProcessInfo {
                 pid: 3,
@@ -771,6 +840,7 @@ mod tests {
                 memory: 0,
                 disk_read: 20,
                 disk_written: 20,
+                parent: None,
             },
         ];
         let mut app = App::new();
@@ -809,6 +879,41 @@ mod tests {
         assert_eq!(app.sort, SortKey::Memory);
         assert!(app.descending);
         assert_eq!(app.selected_process, Some(2));
+    }
+
+    #[test]
+    fn tree_view_nests_children_under_parents() {
+        let mut list = vec![
+            process(1, "init", 0.0, 0),
+            process(2, "sh", 0.0, 0),
+            process(3, "vim", 0.0, 0),
+            process(4, "daemon", 0.0, 0),
+        ];
+        list[1].parent = Some(1);
+        list[2].parent = Some(2);
+        list[3].parent = Some(1);
+        let mut app = App::new();
+        app.sort = SortKey::Pid;
+        app.descending = false;
+        app.tree = true;
+
+        let rows = app
+            .visible_rows(&list)
+            .into_iter()
+            .map(|(process, depth)| (process.pid, depth))
+            .collect::<Vec<_>>();
+        assert_eq!(rows, [(1, 0), (2, 1), (3, 2), (4, 1)]);
+    }
+
+    #[test]
+    fn tree_view_keeps_processes_in_a_parent_cycle() {
+        let mut list = vec![process(10, "a", 0.0, 0), process(11, "b", 0.0, 0)];
+        list[0].parent = Some(11);
+        list[1].parent = Some(10);
+        let mut app = App::new();
+        app.tree = true;
+
+        assert_eq!(app.visible_rows(&list).len(), 2);
     }
 
     #[test]

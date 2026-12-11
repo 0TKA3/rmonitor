@@ -99,6 +99,7 @@ pub struct ProcessInfo {
     pub memory: u64,
     pub disk_read: u64,
     pub disk_written: u64,
+    pub parent: Option<u32>,
 }
 
 /// Extra information shown on the process detail screen.
@@ -266,6 +267,7 @@ impl Collector {
                 memory: process.memory(),
                 disk_read: disk.total_read_bytes,
                 disk_written: disk.total_written_bytes,
+                parent: process.parent().map(|parent| parent.as_u32()),
             });
         }
         let process_count = processes.len();

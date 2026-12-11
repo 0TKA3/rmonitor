@@ -169,7 +169,7 @@ impl Renderer {
             return self.process_detail_view(app);
         }
 
-        let visible = app.visible_processes(processes);
+        let visible = app.visible_rows(processes);
         let total = visible.len();
         let position = if total == 0 {
             0
@@ -183,6 +183,9 @@ impl Renderer {
             self.dim(&format!("  {position}/{total}")),
             self.dim(&format!(" · {} {}", app.sort_label(), app.sort_direction()))
         );
+        if app.tree {
+            title.push_str(&self.dim(" · tree"));
+        }
         if !app.filter.is_empty() {
             let filter = format::truncate(&app.filter, 24);
             let cursor = if app.searching { "▏" } else { "" };
@@ -200,13 +203,14 @@ impl Renderer {
 
         let rows = budget.saturating_sub(2);
         app.process_list.scroll(rows);
-        for (index, process) in visible
+        for (index, (process, depth)) in visible
             .iter()
             .enumerate()
             .skip(app.process_list.offset)
             .take(rows)
         {
-            let row = process_row(process, name_w);
+            let name = format!("{}{}", "  ".repeat(*depth), process.name);
+            let row = process_row(process, &name, name_w);
             if index == app.process_list.cursor {
                 lines.push(self.highlight(&row));
             } else {
@@ -686,7 +690,7 @@ impl Renderer {
             }
             (Tab::Processes, false) => {
                 format!(
-                    "↑↓: select · →: details · k: kill · /: search · s: sort · {pause} · q: quit"
+                    "↑↓: select · →: details · k: kill · t: tree · /: search · s: sort · {pause} · q: quit"
                 )
             }
             (Tab::Disks, false) | (Tab::Network, false) => {
@@ -1156,13 +1160,13 @@ fn process_header() -> String {
     )
 }
 
-fn process_row(process: &ProcessInfo, name_w: usize) -> String {
+fn process_row(process: &ProcessInfo, name: &str, name_w: usize) -> String {
     format!(
         "  {:>pw$}  {:>cw$.1}  {:>mw$}  {}",
         process.pid,
         process.cpu_percent,
         format::bytes(process.memory),
-        format::truncate(&process.name, name_w),
+        format::truncate(name, name_w),
         pw = PID_W,
         cw = CPU_W,
         mw = MEM_W
@@ -1370,6 +1374,7 @@ mod tests {
                         memory: (300 - index as u64) * MIB,
                         disk_read: index as u64 * 10 * MIB,
                         disk_written: index as u64 * 4 * MIB,
+                        parent: None,
                     })
                     .collect(),
                 by_memory: Vec::new(),
@@ -1768,6 +1773,7 @@ mod tests {
                 memory: MIB,
                 disk_read: 0,
                 disk_written: 0,
+                parent: None,
             });
         }
         let mut app = App::new();

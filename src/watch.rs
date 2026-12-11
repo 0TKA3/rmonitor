@@ -231,6 +231,10 @@ fn handle_key(
             KeyAction::Handled
         }
         Char('r') => KeyAction::Refresh,
+        Char('t') if app.tab == AppTab::Processes && !app.detail => {
+            app.toggle_tree(processes);
+            KeyAction::Handled
+        }
         Char('/') if app.tab == AppTab::Processes && !app.detail => {
             app.start_search();
             KeyAction::Handled
