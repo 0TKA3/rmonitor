@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
 const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
 
 /// Format a byte count with binary units, e.g. `1.5 GiB`.
@@ -116,31 +118,15 @@ pub fn sanitize(text: &str) -> String {
         .collect()
 }
 
-/// Terminal columns used by a character: two for common wide (CJK, emoji)
-/// characters, one otherwise.
+/// Terminal columns used by a character. Combining marks and other zero-width
+/// characters take none; wide CJK characters and emoji take two.
 pub fn char_width(ch: char) -> usize {
-    match ch as u32 {
-        0x1100..=0x115F
-        | 0x2E80..=0x303E
-        | 0x3041..=0x33FF
-        | 0x3400..=0x4DBF
-        | 0x4E00..=0x9FFF
-        | 0xA000..=0xA4CF
-        | 0xAC00..=0xD7A3
-        | 0xF900..=0xFAFF
-        | 0xFE30..=0xFE4F
-        | 0xFF00..=0xFF60
-        | 0xFFE0..=0xFFE6
-        | 0x1F300..=0x1F64F
-        | 0x1F900..=0x1F9FF
-        | 0x20000..=0x3FFFD => 2,
-        _ => 1,
-    }
+    UnicodeWidthChar::width(ch).unwrap_or(0)
 }
 
 /// Terminal columns used by `text`.
 pub fn text_width(text: &str) -> usize {
-    text.chars().map(char_width).sum()
+    UnicodeWidthStr::width(text)
 }
 
 /// Truncate to `max_cols` terminal columns, appending an ellipsis when cut.
@@ -239,6 +225,13 @@ mod tests {
         assert_eq!(text_width("abc"), 3);
         assert_eq!(text_width("日本"), 4);
         assert_eq!(truncate("日本語テキスト", 5), "日本…");
+    }
+
+    #[test]
+    fn combining_marks_take_no_columns() {
+        assert_eq!(text_width("e\u{301}"), 1);
+        assert_eq!(char_width('\u{301}'), 0);
+        assert_eq!(truncate("e\u{301}clair", 2), "e\u{301}…");
     }
 
     #[test]
