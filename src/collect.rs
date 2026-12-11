@@ -154,12 +154,10 @@ impl Collector {
 
         // CPU and per-process usage are computed from deltas, so the first
         // sample needs to be followed by a second one after a short delay.
-        // `new_all` provides that first sample; the first `snapshot` call
-        // refreshes again once the priming delay has elapsed, so there is no
-        // need to scan every process a second time here.
-        let mut sys = System::new_all();
+        // `new_all` provides that first sample; the first `snapshot` call is
+        // the second one, taken once the priming delay has elapsed.
+        let sys = System::new_all();
         std::thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
-        sys.refresh_cpu_usage();
 
         let host = HostInfo {
             hostname: System::host_name()
