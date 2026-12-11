@@ -150,6 +150,7 @@ pub fn run(interval: Duration, top: usize, color: bool) -> Result<()> {
             };
             processes = collector.processes().to_vec();
             app.sync(&snapshot, &processes);
+            app.refreshes += 1;
             update_detail(&mut app, &collector);
             next_refresh = Instant::now() + interval;
         }

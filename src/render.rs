@@ -102,7 +102,13 @@ impl Renderer {
         }
 
         let mut lines = Vec::with_capacity(self.height.min(512));
-        lines.push(self.title(snapshot, Some(hint), app.paused));
+        let hint = if app.paused {
+            hint.to_string()
+        } else {
+            const SPINNER: [char; 4] = ['|', '/', '-', '\\'];
+            format!("{hint} {}", SPINNER[app.refreshes % SPINNER.len()])
+        };
+        lines.push(self.title(snapshot, Some(&hint), app.paused));
         lines.push(self.tab_line(app.tab));
         lines.push(self.meta(snapshot));
         lines.push(self.rule());
