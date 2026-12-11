@@ -681,11 +681,13 @@ impl Renderer {
             (Tab::Overview, false) => format!("Tab: switch · s: sort · {pause} · q: quit"),
             (Tab::Processes, false) if !app.filter.is_empty() => {
                 format!(
-                    "↑↓: select · →: details · /: edit · s: sort · {pause} · Esc: clear · q: quit"
+                    "↑↓: select · →: details · k: kill · /: edit · s: sort · {pause} · Esc: clear · q: quit"
                 )
             }
             (Tab::Processes, false) => {
-                format!("↑↓: select · →: details · /: search · s: sort · {pause} · q: quit")
+                format!(
+                    "↑↓: select · →: details · k: kill · /: search · s: sort · {pause} · q: quit"
+                )
             }
             (Tab::Disks, false) | (Tab::Network, false) => {
                 format!("↑↓: select · →: details · Tab: switch · {pause} · q: quit")
@@ -1557,6 +1559,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn process_list_footer_offers_kill() {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &processes);
+
+        let output = Renderer::new(false, 100, 24)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+        assert!(output.contains("k: kill"));
     }
 
     #[test]

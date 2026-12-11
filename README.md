@@ -106,7 +106,7 @@ The layout fits the terminal, so a frame never scrolls.
 | `/` | Search processes by name or PID (Processes tab) |
 | `s` / `S` | Cycle sort key / reverse sort direction |
 | `p` / `P` | Pause or resume automatic refreshes |
-| `k` | Kill the selected process (from its detail screen) |
+| `k` | Kill the selected process (Processes tab, from the list or its detail screen) |
 | `y` / `K` / `n` | Confirm graceful stop / force kill / cancel the kill |
 | `r` | Refresh immediately |
 | `q` / `Ctrl-C` | Quit |
@@ -132,8 +132,9 @@ inspect it. Navigation, tab switching, sorting, search and detail screens keep
 working on the frozen data; the title shows `PAUSED` and the footer offers
 `p: resume`. `r` still takes a single fresh sample and leaves the view paused.
 
-**Killing.** Open a process detail (`→`), press `k`, then confirm with `y`
-(ask the process to stop gracefully) or `K` (force kill). `n`/`Esc` cancels.
+**Killing.** In the Processes tab, select a process and press `k`; there is no
+need to open its detail first. Confirm with `y` (ask the process to stop
+gracefully) or `K` (force kill). `n`/`Esc` cancels.
 PID 1 is refused; permission errors are reported in the footer. Killing
 rmonitor itself works too: the alternate screen and cursor are restored
 *before* the signal is sent, so the monitor exits without leaving the terminal

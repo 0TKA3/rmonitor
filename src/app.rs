@@ -432,7 +432,7 @@ impl App {
     }
 
     pub fn request_kill(&mut self) -> bool {
-        if !self.detail || self.tab != Tab::Processes {
+        if self.tab != Tab::Processes {
             return false;
         }
         let Some(pid) = self.selected_process else {
@@ -812,20 +812,35 @@ mod tests {
     }
 
     #[test]
-    fn kill_requires_process_detail() {
+    fn kill_works_from_the_list_and_the_detail() {
         let snapshot = snapshot();
         let processes = processes(&[10]);
         let mut app = App::new();
         app.set_tab(Tab::Processes);
         app.sync(&snapshot, &processes);
 
-        assert!(!app.request_kill());
-        assert!(app.open_detail());
         assert!(app.request_kill());
         assert!(app.confirm_kill);
         assert_eq!(app.kill_pid, Some(10));
         app.cancel_kill();
         assert!(!app.confirm_kill);
+
+        assert!(app.open_detail());
+        assert!(app.request_kill());
+        assert_eq!(app.kill_pid, Some(10));
+    }
+
+    #[test]
+    fn kill_needs_a_selected_process_on_the_processes_tab() {
+        let snapshot = snapshot();
+        let processes = processes(&[10]);
+        let mut app = App::new();
+        app.sync(&snapshot, &processes);
+        assert!(!app.request_kill());
+
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &[]);
+        assert!(!app.request_kill());
     }
 
     #[test]

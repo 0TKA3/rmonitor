@@ -243,7 +243,7 @@ fn handle_key(
             app.toggle_sort_direction(processes);
             KeyAction::Handled
         }
-        Char('k') if app.detail && app.tab == AppTab::Processes => {
+        Char('k') if app.tab == AppTab::Processes => {
             app.request_kill();
             KeyAction::Handled
         }
