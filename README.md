@@ -111,8 +111,10 @@ rmonitor --json                   # one machine-readable snapshot
 rmonitor --json -n 20 | jq .cpu   # pipe into jq
 ```
 
-Intervals accept `ms`, `s`, or a bare number of seconds: `100ms`, `1s`,
-`2.5`, `1.5s`. The minimum is 100ms and the maximum is one hour.
+Intervals accept `ms`, `s`, or a bare number of seconds: `200ms`, `1s`,
+`2.5`, `1.5s`. The minimum is 200ms (the CPU sampling interval of the OS
+layer; faster refreshes would only repeat the previous numbers) and the maximum
+is one hour.
 
 ### Watch mode
 

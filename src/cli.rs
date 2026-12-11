@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use clap::Parser;
+use sysinfo::MINIMUM_CPU_UPDATE_INTERVAL;
 
 /// A small, fast system monitor for the terminal.
 ///
@@ -14,7 +15,7 @@ use clap::Parser;
     max_term_width = 100
 )]
 pub struct Cli {
-    /// Refresh interval in watch mode (e.g. 100ms, 1s, 2.5)
+    /// Refresh interval in watch mode (e.g. 200ms, 1s, 2.5)
     #[arg(
         short,
         long,
@@ -82,9 +83,15 @@ pub fn parse_interval(raw: &str) -> Result<Duration, String> {
         return Err(format!("interval `{raw}` must be greater than zero"));
     }
 
+    // CPU usage is a delta between samples, so faster refreshes would only
+    // repeat the previous numbers.
+    let min_millis = MINIMUM_CPU_UPDATE_INTERVAL.as_millis() as f64;
     let millis = value * scale_ms;
-    if !(100.0..=3_600_000.0).contains(&millis) {
-        return Err("interval must be between 100ms and 1h".to_string());
+    if !(min_millis..=3_600_000.0).contains(&millis) {
+        return Err(format!(
+            "interval must be between {}ms and 1h",
+            MINIMUM_CPU_UPDATE_INTERVAL.as_millis()
+        ));
     }
 
     Ok(Duration::from_secs_f64(millis / 1000.0))
@@ -110,6 +117,7 @@ mod tests {
         assert!(parse_interval("0s").is_err());
         assert!(parse_interval("-1s").is_err());
         assert!(parse_interval("50ms").is_err());
+        assert!(parse_interval("150ms").is_err());
         assert!(parse_interval("2h").is_err());
     }
 
