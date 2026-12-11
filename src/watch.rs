@@ -184,7 +184,8 @@ fn handle_key(
     if key.kind != KeyEventKind::Press {
         return KeyAction::Ignored;
     }
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == Char('c') {
+    let latin = latin_layout(key);
+    if latin.modifiers.contains(KeyModifiers::CONTROL) && latin.code == Char('c') {
         return KeyAction::Quit;
     }
 
@@ -222,6 +223,10 @@ fn handle_key(
             _ => KeyAction::Ignored,
         };
     }
+
+    // Commands match the key's position on a QWERTY keyboard, so they work in
+    // any layout. Search above keeps the typed characters as they are.
+    let key = latin;
 
     if key.code == Char('q') {
         return KeyAction::Quit;
@@ -337,6 +342,36 @@ fn handle_key(
     }
 }
 
+/// Keys of the Russian and Ukrainian ЙЦУКЕН layouts, and the QWERTY key each one
+/// sits on. The two strings are aligned character by character.
+const LAYOUT_KEYS: &str = "ёйцукенгшщзхъфывапролджэячсмитьбюіїєґ";
+const QWERTY_KEYS: &str = "`qwertyuiop[]asdfghjkl;'zxcvbnm,.s]'`";
+
+/// The key a character was typed on, as a QWERTY letter. Characters from
+/// other layouts are returned unchanged.
+fn qwerty_char(ch: char) -> char {
+    let lower = ch.to_lowercase().next().unwrap_or(ch);
+    let Some(index) = LAYOUT_KEYS.chars().position(|known| known == lower) else {
+        return ch;
+    };
+    let qwerty = QWERTY_KEYS.chars().nth(index).unwrap_or(ch);
+    if ch.is_uppercase() {
+        qwerty.to_ascii_uppercase()
+    } else {
+        qwerty
+    }
+}
+
+fn latin_layout(key: KeyEvent) -> KeyEvent {
+    match key.code {
+        KeyCode::Char(ch) => KeyEvent {
+            code: KeyCode::Char(qwerty_char(ch)),
+            ..key
+        },
+        _ => key,
+    }
+}
+
 /// Rows moved by one arrow key press: Shift jumps ten, a plain arrow moves one.
 fn arrow_step(modifiers: KeyModifiers) -> isize {
     if modifiers.contains(KeyModifiers::SHIFT) {
@@ -413,6 +448,64 @@ fn draw(out: &mut impl Write, frame: &str, height: usize) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn russian_keys_act_as_the_qwerty_key_in_the_same_place() {
+        assert_eq!(qwerty_char('р'), 'h');
+        assert_eq!(qwerty_char('й'), 'q');
+        assert_eq!(qwerty_char('н'), 'y');
+        assert_eq!(qwerty_char('Ы'), 'S');
+        assert_eq!(qwerty_char('і'), 's');
+        assert_eq!(qwerty_char('1'), '1');
+        assert_eq!(qwerty_char('x'), 'x');
+    }
+
+    #[test]
+    fn russian_layout_runs_commands() {
+        let mut collector = Collector::new(1);
+        let snapshot = collector.snapshot();
+        let processes = collector.processes().to_vec();
+        let mut app = App::new();
+        app.sync(&snapshot, &processes);
+
+        let key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+        handle_key(key('з'), &mut app, &snapshot, &processes, &mut collector);
+        assert!(app.paused, "'з' is the 'p' key");
+        handle_key(key('з'), &mut app, &snapshot, &processes, &mut collector);
+        assert!(!app.paused);
+
+        let ctrl_c = KeyEvent::new(KeyCode::Char('с'), KeyModifiers::CONTROL);
+        assert!(matches!(
+            handle_key(ctrl_c, &mut app, &snapshot, &processes, &mut collector),
+            KeyAction::Quit
+        ));
+    }
+
+    #[test]
+    fn search_keeps_typed_russian_text() {
+        let mut collector = Collector::new(1);
+        let snapshot = collector.snapshot();
+        let processes = collector.processes().to_vec();
+        let mut app = App::new();
+        app.set_tab(AppTab::Processes);
+        app.sync(&snapshot, &processes);
+
+        handle_key(
+            KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+            &mut app,
+            &snapshot,
+            &processes,
+            &mut collector,
+        );
+        handle_key(
+            KeyEvent::new(KeyCode::Char('р'), KeyModifiers::NONE),
+            &mut app,
+            &snapshot,
+            &processes,
+            &mut collector,
+        );
+        assert_eq!(app.filter, "р");
+    }
 
     #[test]
     fn shift_arrow_moves_ten_rows() {

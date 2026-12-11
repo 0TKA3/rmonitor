@@ -141,6 +141,10 @@ The layout fits the terminal, so a frame never scrolls.
 | `?` | Show or hide the list of all keys |
 | `q` / `Ctrl-C` | Quit |
 
+Command keys work in any layout. Russian and Ukrainian letters act as the
+QWERTY key in the same position (`з` is `p`, `н` is `y`), so `к` is `r` and
+`Ctrl-С` quits. Search takes the characters exactly as typed.
+
 The Overview tab is the compact dashboard. The other tabs show the full,
 scrollable list: every visible process (not just `--top`), every real
 filesystem, and every usable network interface. Selections stick to the same
