@@ -126,7 +126,8 @@ The layout fits the terminal, so a frame never scrolls.
 | --- | --- |
 | `Tab` / `Shift+Tab` (or `1`…`4`) | Switch tab |
 | `↑` / `↓` | Move the selection |
-| `PageUp` / `PageDown`, `Home` / `End` | Jump through the list |
+| `Shift+↑` / `Shift+↓` | Move ten rows at a time (hold the key to keep moving) |
+| `PageUp` / `PageDown`, `Home` / `End` | Jump ten rows / to the first and last row |
 | `→` or `Enter` | Open details for the selected process, disk or interface |
 | `←` or `Esc` | Back to the list (or clear the process filter) |
 | `/` | Search processes by name or PID (Processes tab) |

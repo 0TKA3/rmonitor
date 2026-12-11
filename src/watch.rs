@@ -297,12 +297,10 @@ fn handle_key(
             }
             KeyAction::Handled
         }
-        Up => {
-            app.move_selection(-1, snapshot, processes);
-            KeyAction::Handled
-        }
-        Down => {
-            app.move_selection(1, snapshot, processes);
+        Up | Down => {
+            let step = arrow_step(key.modifiers);
+            let delta = if key.code == Up { -step } else { step };
+            app.move_selection(delta, snapshot, processes);
             KeyAction::Handled
         }
         PageUp => {
@@ -336,6 +334,15 @@ fn handle_key(
             KeyAction::Handled
         }
         _ => KeyAction::Ignored,
+    }
+}
+
+/// Rows moved by one arrow key press: Shift jumps ten, a plain arrow moves one.
+fn arrow_step(modifiers: KeyModifiers) -> isize {
+    if modifiers.contains(KeyModifiers::SHIFT) {
+        10
+    } else {
+        1
     }
 }
 
@@ -401,4 +408,46 @@ fn draw(out: &mut impl Write, frame: &str, height: usize) -> Result<()> {
     queue!(out, Clear(ClearType::FromCursorDown))?;
     out.flush()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_arrow_moves_ten_rows() {
+        assert_eq!(arrow_step(KeyModifiers::NONE), 1);
+        assert_eq!(arrow_step(KeyModifiers::SHIFT), 10);
+    }
+
+    #[test]
+    fn shift_arrows_move_the_process_selection_by_ten() {
+        let mut collector = Collector::new(1);
+        let snapshot = collector.snapshot();
+        let processes = collector.processes().to_vec();
+        assert!(processes.len() > 10);
+
+        let mut app = App::new();
+        app.set_tab(AppTab::Processes);
+        app.sync(&snapshot, &processes);
+
+        let shift = |code| KeyEvent::new(code, KeyModifiers::SHIFT);
+        handle_key(
+            shift(KeyCode::Down),
+            &mut app,
+            &snapshot,
+            &processes,
+            &mut collector,
+        );
+        assert_eq!(app.process_list.cursor, 10);
+
+        handle_key(
+            shift(KeyCode::Up),
+            &mut app,
+            &snapshot,
+            &processes,
+            &mut collector,
+        );
+        assert_eq!(app.process_list.cursor, 0);
+    }
 }

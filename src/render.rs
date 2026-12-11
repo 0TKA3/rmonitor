@@ -682,7 +682,9 @@ impl Renderer {
     fn help_view(&self) -> Vec<String> {
         let keys = [
             ("Tab / Shift+Tab, 1-4", "switch tab"),
-            ("↑ ↓, PgUp PgDn, Home End", "move the selection"),
+            ("↑ ↓", "move the selection"),
+            ("Shift+↑ ↓", "move ten rows at a time"),
+            ("PgUp PgDn, Home End", "jump ten rows / to the ends"),
             ("→ or Enter", "open details"),
             ("← or Esc", "back, or clear the process filter"),
             ("/", "search processes by name or PID"),
