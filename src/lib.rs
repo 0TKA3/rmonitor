@@ -40,7 +40,7 @@ pub fn run() -> Result<()> {
     if cli.one_shot() {
         snapshot(&cli, color, stdout_is_tty)
     } else {
-        watch::run(cli.interval, cli.top as usize, color)
+        watch::run(cli.interval, cli.top as usize, color, cli.ascii)
     }
 }
 
@@ -53,7 +53,7 @@ fn snapshot(cli: &cli::Cli, color: bool, stdout_is_tty: bool) -> Result<()> {
         write_stdout(&format!("{json}\n"))
     } else {
         let width = if stdout_is_tty { terminal_size().0 } else { 80 };
-        let renderer = render::Renderer::new(color, width, usize::MAX);
+        let renderer = render::Renderer::new(color, width, usize::MAX).ascii(cli.ascii);
         write_stdout(&renderer.render(&snapshot, None))
     }
 }

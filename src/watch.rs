@@ -37,12 +37,12 @@ enum KeyAction {
     KillSelf { pid: u32, force: bool },
 }
 
-pub fn run(interval: Duration, top: usize, color: bool) -> Result<()> {
+pub fn run(interval: Duration, top: usize, color: bool, ascii: bool) -> Result<()> {
     let mut collector = Collector::new(top);
 
     // When output is piped, behave like a plain repeating snapshot stream.
     if !std::io::stdout().is_terminal() {
-        let renderer = Renderer::new(false, 100, usize::MAX);
+        let renderer = Renderer::new(false, 100, usize::MAX).ascii(ascii);
         let mut out = std::io::stdout();
         loop {
             let snapshot = collector.snapshot();
@@ -78,7 +78,7 @@ pub fn run(interval: Duration, top: usize, color: bool) -> Result<()> {
 
     loop {
         let (width, height) = terminal_size();
-        let renderer = Renderer::new(color, width, height);
+        let renderer = Renderer::new(color, width, height).ascii(ascii);
         let frame = renderer.render_interactive(&snapshot, &processes, &mut app, &hint);
         draw(&mut out, &frame, height)?;
 

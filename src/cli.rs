@@ -45,6 +45,10 @@ pub struct Cli {
     /// Disable ANSI colors
     #[arg(long)]
     pub no_color: bool,
+
+    /// Use plain ASCII instead of Unicode symbols for bars and separators
+    #[arg(long)]
+    pub ascii: bool,
 }
 
 impl Cli {
@@ -114,6 +118,12 @@ mod tests {
         let cli = Cli::try_parse_from(["rmonitor"]).unwrap();
         assert!(!cli.one_shot());
         assert_eq!(cli.interval, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn ascii_is_opt_in() {
+        assert!(Cli::try_parse_from(["rmonitor", "--ascii"]).unwrap().ascii);
+        assert!(!Cli::try_parse_from(["rmonitor"]).unwrap().ascii);
     }
 
     #[test]

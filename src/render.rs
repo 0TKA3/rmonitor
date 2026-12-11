@@ -38,6 +38,7 @@ pub struct Renderer {
     color: bool,
     width: usize,
     height: usize,
+    ascii: bool,
 }
 
 impl Renderer {
@@ -47,7 +48,13 @@ impl Renderer {
             color,
             width,
             height,
+            ascii: false,
         }
+    }
+
+    pub fn ascii(mut self, ascii: bool) -> Self {
+        self.ascii = ascii;
+        self
     }
 
     /// One-shot dashboard used by the `snapshot` command.
@@ -72,7 +79,7 @@ impl Renderer {
         self.metrics(&mut out, snapshot);
         self.sections(&mut out, snapshot, &processes, &networks, &layout, None);
 
-        out
+        if self.ascii { to_ascii(&out) } else { out }
     }
 
     /// Interactive frame with a tab bar, selection and detail screens.
@@ -135,6 +142,9 @@ impl Renderer {
             .map(|line| clip_visible(&line, self.width))
             .collect::<Vec<_>>();
         let mut out = lines.join("\n");
+        if self.ascii {
+            out = to_ascii(&out);
+        }
         out.push('\n');
         out
     }
@@ -1189,6 +1199,25 @@ fn clip_visible(line: &str, width: usize) -> String {
     out
 }
 
+/// Swap the Unicode symbols used for bars, rules and arrows for one-column
+/// ASCII look-alikes.
+fn to_ascii(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            '█' => '#',
+            '░' => '.',
+            '─' => '-',
+            '▸' | '→' => '>',
+            '←' => '<',
+            '↑' => '^',
+            '↓' => 'v',
+            '·' | '▏' => '|',
+            '…' => '~',
+            _ => ch,
+        })
+        .collect()
+}
+
 fn ratio(percent: f32) -> f32 {
     (percent / 100.0).clamp(0.0, 1.0)
 }
@@ -1559,6 +1588,15 @@ mod tests {
             .find(|line| line.trim_start().starts_with("CPU") && line.contains('%'))
             .unwrap();
         assert!(cpu.chars().count() <= 60, "cpu line too wide: {cpu:?}");
+    }
+
+    #[test]
+    fn ascii_mode_uses_only_ascii_symbols() {
+        let output = Renderer::new(false, 80, usize::MAX)
+            .ascii(true)
+            .render(&sample(), None);
+        assert!(output.is_ascii(), "{output}");
+        assert!(output.contains('#'));
     }
 
     #[test]
