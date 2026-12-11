@@ -125,9 +125,9 @@ pub struct ProcessSummary {
     pub by_memory: Vec<ProcessInfo>,
 }
 
-/// Disk usage and the mount list change slowly, while a refresh costs ~24 ms
-/// on macOS (CoreFoundation resource lookups). Sample them on their own slower
-/// cadence instead of on every snapshot.
+// Disk usage and the mount list change slowly, while a refresh costs ~24 ms
+// on macOS (CoreFoundation resource lookups). Sample them on their own slower
+// cadence instead of on every snapshot.
 const DISK_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Collects system samples, keeping the small amount of state needed to
