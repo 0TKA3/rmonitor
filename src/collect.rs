@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use sysinfo::{Disks, MINIMUM_CPU_UPDATE_INTERVAL, Networks, Pid, ProcessesToUpdate, System};
@@ -125,11 +125,17 @@ pub struct ProcessSummary {
     pub by_memory: Vec<ProcessInfo>,
 }
 
+/// Disk usage and the mount list change slowly, while a refresh costs ~24 ms
+/// on macOS (CoreFoundation resource lookups). Sample them on their own slower
+/// cadence instead of on every snapshot.
+const DISK_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+
 /// Collects system samples, keeping the small amount of state needed to
 /// compute rates (network traffic) and CPU usage deltas.
 pub struct Collector {
     sys: System,
     disks: Disks,
+    disks_refreshed_at: Instant,
     networks: Networks,
     net_baseline: HashMap<String, (u64, u64)>,
     net_baseline_at: Instant,
@@ -148,10 +154,12 @@ impl Collector {
 
         // CPU and per-process usage are computed from deltas, so the first
         // sample needs to be followed by a second one after a short delay.
+        // `new_all` provides that first sample; the first `snapshot` call
+        // refreshes again once the priming delay has elapsed, so there is no
+        // need to scan every process a second time here.
         let mut sys = System::new_all();
         std::thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
         sys.refresh_cpu_usage();
-        sys.refresh_processes(ProcessesToUpdate::All, true);
 
         let host = HostInfo {
             hostname: System::host_name()
@@ -167,6 +175,7 @@ impl Collector {
         Self {
             sys,
             disks: Disks::new_with_refreshed_list(),
+            disks_refreshed_at: Instant::now(),
             networks,
             net_baseline,
             net_baseline_at,
@@ -180,7 +189,10 @@ impl Collector {
         self.sys.refresh_memory();
         self.sys.refresh_cpu_usage();
         self.sys.refresh_processes(ProcessesToUpdate::All, true);
-        self.disks.refresh(true);
+        if self.disks_refreshed_at.elapsed() >= DISK_REFRESH_INTERVAL {
+            self.disks.refresh(true);
+            self.disks_refreshed_at = Instant::now();
+        }
         self.networks.refresh(true);
 
         let now = Instant::now();
