@@ -186,10 +186,18 @@ impl Collector {
     }
 
     pub fn snapshot(&mut self) -> Snapshot {
+        self.take_snapshot(false)
+    }
+
+    pub fn snapshot_forced_disks(&mut self) -> Snapshot {
+        self.take_snapshot(true)
+    }
+
+    fn take_snapshot(&mut self, force_disks: bool) -> Snapshot {
         self.sys.refresh_memory();
         self.sys.refresh_cpu_usage();
         self.sys.refresh_processes(ProcessesToUpdate::All, true);
-        if self.disks_refreshed_at.elapsed() >= DISK_REFRESH_INTERVAL {
+        if force_disks || self.disks_refreshed_at.elapsed() >= DISK_REFRESH_INTERVAL {
             self.disks.refresh(true);
             self.disks_refreshed_at = Instant::now();
         }

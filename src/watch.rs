@@ -73,6 +73,7 @@ pub fn run(interval: Duration, top: usize, color: bool) -> Result<()> {
         draw(&mut out, &frame, height)?;
 
         let mut refresh = false;
+        let mut force_disks = false;
         loop {
             if !app.paused {
                 let now = Instant::now();
@@ -104,6 +105,7 @@ pub fn run(interval: Duration, top: usize, color: bool) -> Result<()> {
                         KeyAction::Quit => return Ok(()),
                         KeyAction::Refresh => {
                             refresh = true;
+                            force_disks = true;
                             break;
                         }
                         KeyAction::KillSelf { pid, force } => {
@@ -129,7 +131,11 @@ pub fn run(interval: Duration, top: usize, color: bool) -> Result<()> {
         }
 
         if refresh {
-            snapshot = collector.snapshot();
+            snapshot = if force_disks {
+                collector.snapshot_forced_disks()
+            } else {
+                collector.snapshot()
+            };
             processes = collector.processes().to_vec();
             app.sync(&snapshot, &processes);
             update_detail(&mut app, &collector);
