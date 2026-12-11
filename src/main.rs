@@ -1,3 +1,4 @@
+mod app;
 mod cli;
 mod collect;
 mod format;
@@ -6,7 +7,7 @@ mod watch;
 
 use std::io::{self, ErrorKind, IsTerminal, Write};
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use clap::Parser;
 
 /// Terminal size in columns and rows, falling back to 80x24.
@@ -31,33 +32,25 @@ fn write_stdout(text: &str) -> Result<()> {
 fn main() -> Result<()> {
     let cli = cli::Cli::parse();
     let stdout_is_tty = std::io::stdout().is_terminal();
+    let color = !cli.no_color && stdout_is_tty;
 
-    match cli.command.unwrap_or(cli::Command::Snapshot) {
-        cli::Command::Snapshot => {
-            let mut collector = collect::Collector::new(cli.top as usize);
-            let snapshot = collector.snapshot();
-
-            if cli.json {
-                let json = serde_json::to_string_pretty(&snapshot)?;
-                write_stdout(&format!("{json}\n"))?;
-            } else {
-                let width = if stdout_is_tty { terminal_size().0 } else { 80 };
-                let renderer =
-                    render::Renderer::new(!cli.no_color && stdout_is_tty, width, usize::MAX);
-                write_stdout(&renderer.render(&snapshot, None))?;
-            }
-        }
-        cli::Command::Watch => {
-            if cli.json {
-                bail!(
-                    "`--json` is not supported with `watch`; \
-                     run `rmonitor --json` for a one-off snapshot"
-                );
-            }
-            let color = !cli.no_color && stdout_is_tty;
-            watch::run(cli.interval, cli.top as usize, color)?;
-        }
+    if cli.one_shot() {
+        snapshot(&cli, color, stdout_is_tty)
+    } else {
+        watch::run(cli.interval, cli.top as usize, color)
     }
+}
 
-    Ok(())
+fn snapshot(cli: &cli::Cli, color: bool, stdout_is_tty: bool) -> Result<()> {
+    let mut collector = collect::Collector::new(cli.top as usize);
+    let snapshot = collector.snapshot();
+
+    if cli.json {
+        let json = serde_json::to_string_pretty(&snapshot)?;
+        write_stdout(&format!("{json}\n"))
+    } else {
+        let width = if stdout_is_tty { terminal_size().0 } else { 80 };
+        let renderer = render::Renderer::new(color, width, usize::MAX);
+        write_stdout(&renderer.render(&snapshot, None))
+    }
 }

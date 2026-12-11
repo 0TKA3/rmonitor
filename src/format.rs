@@ -34,6 +34,54 @@ pub fn bytes(value: u64) -> String {
     format!("{number} {}", UNITS[unit])
 }
 
+/// Format a pair of byte counts sharing one unit, e.g. `305 / 460 GiB`.
+pub fn bytes_pair(used: u64, total: u64) -> String {
+    let mut scale = 1.0_f64;
+    let mut unit = 0;
+    while total as f64 / scale >= 1024.0 && unit < UNITS.len() - 1 {
+        scale *= 1024.0;
+        unit += 1;
+    }
+
+    if unit == 0 {
+        return format!("{used} / {total} B");
+    }
+
+    let used = trimmed(format_scaled(used as f64 / scale, 2));
+    let total = trimmed(format_scaled(total as f64 / scale, 1));
+    format!("{used} / {total} {}", UNITS[unit])
+}
+
+fn format_scaled(value: f64, precision: usize) -> String {
+    if value >= 100.0 {
+        format!("{value:.0}")
+    } else if value >= 10.0 {
+        format!("{value:.1}")
+    } else {
+        format!("{value:.prec$}", prec = precision)
+    }
+}
+
+fn trimmed(mut text: String) -> String {
+    if text.contains('.') {
+        text = text.trim_end_matches('0').trim_end_matches('.').to_string();
+    }
+    text
+}
+
+/// Format an integer with thousands separators, e.g. `1,234,567`.
+pub fn count(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// Format a throughput value, e.g. `1.2 MiB/s`.
 pub fn rate(bytes_per_second: f64) -> String {
     if !bytes_per_second.is_finite() || bytes_per_second <= 0.0 {
@@ -105,6 +153,31 @@ mod tests {
         assert_eq!(bytes(9 * 1024 * 1024 * 1024), "9 GiB");
         assert_eq!(bytes(16 * 1024 * 1024 * 1024), "16 GiB");
         assert_eq!(bytes(250 * 1024 * 1024), "250 MiB");
+    }
+
+    #[test]
+    fn formats_counts() {
+        assert_eq!(count(0), "0");
+        assert_eq!(count(999), "999");
+        assert_eq!(count(1_000), "1,000");
+        assert_eq!(count(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn formats_byte_pairs() {
+        assert_eq!(bytes_pair(0, 0), "0 / 0 B");
+        assert_eq!(
+            bytes_pair(541 * 1024 * 1024, 544 * 1024 * 1024),
+            "541 / 544 MiB"
+        );
+        assert_eq!(
+            bytes_pair(305 * 1024 * 1024 * 1024, 460 * 1024 * 1024 * 1024),
+            "305 / 460 GiB"
+        );
+        assert_eq!(
+            bytes_pair(669 * 1024 * 1024, 2 * 1024 * 1024 * 1024),
+            "0.65 / 2 GiB"
+        );
     }
 
     #[test]

@@ -3,29 +3,22 @@
 A small, fast system monitor for the terminal, written in Rust.
 
 It shows CPU, memory, swap, load average, disks, network throughput and the
-busiest processes — as a one-off snapshot, as a live view, or as JSON for
-scripts and dashboards.
+busiest processes — as a one-off snapshot, as a live interactive view with
+search, sorting and process control, or as JSON for scripts and dashboards.
 
 ```
- rmonitor · studio-mac                            q quit · r refresh · every 1s
+ rmonitor · studio-mac                                                   every 1s
+ Overview  [Processes]  Disks  Network
  up 2d 19h · macOS 15.3 · arm64 · Apple M4 Pro · 14 cores
 ───────────────────────────────────────────────────────────────────────────
- CPU     ██████░░░░░░░░░░░░░░░░░░░░░░ 20.7%
- Memory  █████████████████████░░░░░░░ 14.4 GiB / 24 GiB · 60%
- Swap    █████████░░░░░░░░░░░░░░░░░░░ 669 MiB / 2 GiB
- Load     3.14  2.73  2.91
+ PROCESSES  3/649 · CPU ↓
+      PID     CPU%        MEM  NAME
+   85629     41.9    807 MiB  plugin-container
+   90789     20.8     14 MiB  rmonitor
+     769      6.8    111 MiB  Endpoint_Security_VPN
+     620      0.8    5.2 MiB  cfprefsd
 ───────────────────────────────────────────────────────────────────────────
- PROCESSES (top 5 of 649)
-     PID    CPU%       MEM  NAME
-   85629    41.9   807 MiB  plugin-container
-   90789    20.8    14 MiB  rmonitor
-     769     6.8   111 MiB  Endpoint_Security_VPN
-───────────────────────────────────────────────────────────────────────────
- DISKS
-  /                   ████████████░░░░░░ 305 GiB / 460 GiB · 66%
-───────────────────────────────────────────────────────────────────────────
- NETWORK
-  en0     ↓ 12.2 KiB/s  ↑ 34.9 KiB/s
+ ↑↓: select · →: details · /: search · s: sort · Tab: switch · q: quit
 ```
 
 ## Build and run
@@ -44,31 +37,28 @@ cargo install --path .
 ## Usage
 
 ```text
-rmonitor [OPTIONS] [COMMAND]
-
-Commands:
-  snapshot  Print one snapshot and exit (default)
-  watch     Redraw the snapshot continuously until `q` is pressed
+rmonitor [OPTIONS]
 
 Options:
-  -i, --interval <DURATION>  Refresh interval for `watch` [default: 1s]
-  -n, --top <N>              Number of processes to list [default: 5]
-      --json                 Print one snapshot as JSON
+  -i, --interval <DURATION>  Refresh interval in watch mode [default: 1s]
+  -n, --top <N>              Number of processes shown in the overview and JSON [default: 5]
+  -s, --snapshot             Print a single snapshot and exit instead of watching
+      --json                 Print one snapshot as JSON (implies --snapshot)
       --no-color             Disable ANSI colors
   -h, --help
   -V, --version
 ```
 
-Examples:
+`rmonitor` starts the interactive view by default. Examples:
 
 ```sh
-rmonitor                          # one snapshot
-rmonitor watch                    # live view, refresh every second
-rmonitor watch -i 250ms           # faster refresh
-rmonitor watch -i 5s -n 10        # slower refresh, ten processes
-rmonitor --json                   # machine-readable snapshot
+rmonitor                          # live view, refresh every second
+rmonitor -i 250ms                 # faster refresh
+rmonitor -i 5s -n 10              # slower refresh, ten processes
+rmonitor --snapshot               # one snapshot and exit
+rmonitor --snapshot --no-color    # plain text for logs
+rmonitor --json                   # one machine-readable snapshot
 rmonitor --json -n 20 | jq .cpu   # pipe into jq
-rmonitor --no-color > stats.txt   # plain text for logs
 ```
 
 Intervals accept `ms`, `s`, or a bare number of seconds: `100ms`, `1s`,
@@ -76,20 +66,59 @@ Intervals accept `ms`, `s`, or a bare number of seconds: `100ms`, `1s`,
 
 ### Watch mode
 
-In an interactive terminal `watch` uses the alternate screen, hides the cursor
-and redraws in place. Press `q` (or `Esc`, or `Ctrl-C`) to quit and `r` to
-refresh immediately.
+Watch mode is the default and starts with a 1s refresh. It is an interactive
+view with four tabs: **Overview**, **Processes**, **Disks** and **Network**.
+The layout fits the terminal, so a frame never scrolls.
 
-The layout fits the terminal: rows are taken from the least important section
-first, so a frame never scrolls. On a short terminal you still get the metrics
-and a few processes; on a tall one you also get all disks and interfaces.
+| Key | Action |
+| --- | --- |
+| `Tab` / `Shift+Tab` (or `1`…`4`) | Switch tab |
+| `↑` / `↓` | Move the selection |
+| `PageUp` / `PageDown`, `Home` / `End` | Jump through the list |
+| `→` or `Enter` | Open details for the selected process, disk or interface |
+| `←` or `Esc` | Back to the list (or clear the process filter) |
+| `/` | Search processes by name or PID (Processes tab) |
+| `s` / `S` | Cycle sort key / reverse sort direction |
+| `k` | Kill the selected process (from its detail screen) |
+| `y` / `K` / `n` | Confirm graceful stop / force kill / cancel the kill |
+| `r` | Refresh immediately |
+| `q` / `Ctrl-C` | Quit |
 
-When stdout is not a terminal (a pipe or a file), `watch` falls back to a plain
-stream of snapshots separated by blank lines, which is convenient for logging.
+The Overview tab is the compact dashboard. The other tabs show the full,
+scrollable list: every visible process (not just `--top`), every real
+filesystem, and every usable network interface. Selections stick to the same
+process/disk/interface across refreshes, even when the list is re-sorted.
 
-### JSON output
+**Searching.** In the Processes tab press `/`, type a fragment of the process
+name (or a PID) and press `Enter` to apply. The filter is live and
+case-insensitive; `Esc` clears it. The title shows the current match count and
+the active filter.
 
-`--json` prints a single snapshot with stable, snake_case keys:
+**Sorting.** `s` cycles through CPU, memory, disk read, disk write, name and
+PID; `S` reverses the direction. The sort applies to both the Overview's
+top-process list and the Processes tab, and the current key is shown in the
+title (`CPU ↓`, `memory ↓`, `name ↑`, …).
+
+**Killing.** Open a process detail (`→`), press `k`, then confirm with `y`
+(ask the process to stop gracefully) or `K` (force kill). `n`/`Esc` cancels.
+PID 1 is refused; permission errors are reported in the footer. Killing
+rmonitor itself works too: the alternate screen and cursor are restored
+*before* the signal is sent, so the monitor exits without leaving the terminal
+broken. A successful kill closes the detail screen, refreshes the list
+immediately and shows a status line.
+
+Detail screens show extra data gathered on demand: process status, parent,
+virtual memory, run time, executable, command line and disk I/O; disk kind,
+flags and I/O totals; interface MAC, MTU, addresses, totals, packets and errors.
+
+When stdout is not a terminal (a pipe or a file), watch mode falls back to a
+plain stream of snapshots separated by blank lines, which is convenient for
+logging. Use `--snapshot` if you want just one frame instead of a stream.
+
+### Snapshot and JSON output
+
+`--snapshot` prints a single snapshot and exits. `--json` implies
+`--snapshot` and prints the same data with stable, snake_case keys:
 
 ```json
 {
@@ -107,15 +136,15 @@ stream of snapshots separated by blank lines, which is convenient for logging.
   "swap": { "total": 2147483648, "used": 701497344, "percent": 32.7 },
   "load": { "one": 4.05, "five": 2.95, "fifteen": 2.99 },
   "disks": [
-    { "name": "Macintosh HD", "file_system": "apfs", "mount_point": "/", "total": 493921239040, "used": 327491256320, "available": 166429982720, "percent": 66.3 }
+    { "name": "Macintosh HD", "file_system": "apfs", "mount_point": "/", "kind": "SSD", "removable": false, "read_only": true, "total": 493921239040, "used": 327491256320, "available": 166429982720, "read_total": 270582939648, "written_total": 87241523200, "percent": 66.3 }
   ],
   "networks": [
-    { "name": "en0", "rx_total": 11918534246, "tx_total": 791674880, "rx_per_sec": 12500.0, "tx_per_sec": 35700.0 }
+    { "name": "en0", "mac": "aa:bb:cc:dd:ee:ff", "mtu": 1500, "addresses": ["192.168.1.5/24"], "rx_total": 11918534246, "tx_total": 791674880, "rx_per_sec": 12500.0, "tx_per_sec": 35700.0, "packets_rx": 9814118, "packets_tx": 2411725, "errors_rx": 0, "errors_tx": 0 }
   ],
   "processes": {
     "total": 649,
-    "by_cpu": [{ "pid": 85629, "name": "plugin-container", "cpu_percent": 41.9, "memory": 846200832 }],
-    "by_memory": [{ "pid": 769, "name": "Endpoint_Security_VPN", "cpu_percent": 6.8, "memory": 116391936 }]
+    "by_cpu": [{ "pid": 85629, "name": "plugin-container", "cpu_percent": 41.9, "memory": 846200832, "disk_read": 12582912, "disk_written": 3145728 }],
+    "by_memory": [{ "pid": 769, "name": "Endpoint_Security_VPN", "cpu_percent": 6.8, "memory": 116391936, "disk_read": 0, "disk_written": 0 }]
   }
 }
 ```
@@ -130,13 +159,17 @@ using several cores can exceed 100.
 - **Load average** — 1, 5 and 15 minute averages (where the OS provides them).
 - **Disks** — real filesystems only; pseudo filesystems (`devfs`, `autofs`,
   `squashfs`, `proc`, `sysfs`, …) and macOS helper volumes
-  (`/System/Volumes/*`, `/private/var/vm`) are hidden.
-- **Network** — per-interface throughput. The first sample waits for the CPU
-  priming interval, so it already reports a real rate. Loopback, idle
-  interfaces and Apple peer-to-peer interfaces (`awdl*`, `llw*`) are hidden in
-  the human output; JSON includes every interface with non-zero totals.
-- **Processes** — top N by CPU and by memory. JSON contains both lists; the
-  human output shows the CPU list with a memory column.
+  (`/System/Volumes/*`, `/private/var/vm`) are hidden.  The Disks tab shows
+  device name, kind, flags and read/write totals; the overview stays compact.
+- **Network** — per-interface throughput, addresses, packets and errors. The
+  first sample waits for the CPU priming interval, so it already reports a real
+  rate. The Overview hides loopback, idle interfaces and Apple peer-to-peer
+  interfaces (`awdl*`, `llw*`); the Network tab lists every usable interface,
+  and JSON includes every interface with non-zero totals.
+- **Processes** — the Overview shows the top N by the selected sort key; the
+  Processes tab keeps the full list with live search, sorting and selection.
+  JSON contains the top N by CPU and by memory, including disk I/O totals.
+  Detail screens are available for every tab.
 
 ## How it works
 

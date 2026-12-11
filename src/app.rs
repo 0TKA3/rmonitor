@@ -1,0 +1,831 @@
+use crate::collect::{ProcessDetail, ProcessInfo, Snapshot, tab_networks};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Overview,
+    Processes,
+    Disks,
+    Network,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 4] = [Tab::Overview, Tab::Processes, Tab::Disks, Tab::Network];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Overview => "Overview",
+            Tab::Processes => "Processes",
+            Tab::Disks => "Disks",
+            Tab::Network => "Network",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|tab| *tab == self).unwrap_or(0)
+    }
+
+    pub fn from_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortKey {
+    #[default]
+    Cpu,
+    Memory,
+    DiskRead,
+    DiskWrite,
+    Name,
+    Pid,
+}
+
+impl SortKey {
+    pub const ALL: [SortKey; 6] = [
+        SortKey::Cpu,
+        SortKey::Memory,
+        SortKey::DiskRead,
+        SortKey::DiskWrite,
+        SortKey::Name,
+        SortKey::Pid,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SortKey::Cpu => "CPU",
+            SortKey::Memory => "memory",
+            SortKey::DiskRead => "disk read",
+            SortKey::DiskWrite => "disk write",
+            SortKey::Name => "name",
+            SortKey::Pid => "PID",
+        }
+    }
+
+    /// Numeric keys are most useful highest-first, text keys A→Z.
+    pub fn default_descending(self) -> bool {
+        !matches!(self, SortKey::Name | SortKey::Pid)
+    }
+
+    pub fn next(self) -> Self {
+        let index = Self::ALL.iter().position(|key| *key == self).unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+}
+
+/// Cursor and scroll position for one list.
+#[derive(Debug, Default)]
+pub struct ListState {
+    pub cursor: usize,
+    pub offset: usize,
+}
+
+impl ListState {
+    pub fn clamp(&mut self, len: usize) {
+        if len == 0 {
+            self.cursor = 0;
+            self.offset = 0;
+        } else if self.cursor >= len {
+            self.cursor = len - 1;
+        }
+    }
+
+    pub fn move_by(&mut self, delta: isize, len: usize) {
+        if len == 0 {
+            self.cursor = 0;
+            return;
+        }
+        let last = len as isize - 1;
+        self.cursor = (self.cursor as isize + delta).clamp(0, last) as usize;
+    }
+
+    pub fn jump(&mut self, end: bool, len: usize) {
+        self.cursor = if end { len.saturating_sub(1) } else { 0 };
+    }
+
+    /// Scroll just enough to keep the cursor inside `rows` visible lines.
+    pub fn scroll(&mut self, rows: usize) {
+        if rows == 0 {
+            self.offset = self.cursor;
+            return;
+        }
+        if self.cursor < self.offset {
+            self.offset = self.cursor;
+        } else if self.cursor >= self.offset + rows {
+            self.offset = self.cursor + 1 - rows;
+        }
+        self.offset = self.offset.min(self.cursor);
+    }
+}
+
+/// Interactive watch state: active tab, selections, scroll offsets, search,
+/// sorting and the currently open detail screen.
+pub struct App {
+    pub tab: Tab,
+    pub detail: bool,
+    pub process_list: ListState,
+    pub disk_list: ListState,
+    pub network_list: ListState,
+    pub selected_process: Option<u32>,
+    pub selected_disk: Option<String>,
+    pub selected_network: Option<String>,
+    pub process_detail: Option<ProcessDetail>,
+    pub sort: SortKey,
+    pub descending: bool,
+    pub filter: String,
+    pub searching: bool,
+    pub confirm_kill: bool,
+    pub kill_pid: Option<u32>,
+    pub notice: Option<String>,
+    pub notice_is_error: bool,
+}
+
+impl Default for App {
+    fn default() -> Self {
+        Self {
+            tab: Tab::Overview,
+            detail: false,
+            process_list: ListState::default(),
+            disk_list: ListState::default(),
+            network_list: ListState::default(),
+            selected_process: None,
+            selected_disk: None,
+            selected_network: None,
+            process_detail: None,
+            sort: SortKey::Cpu,
+            descending: true,
+            filter: String::new(),
+            searching: false,
+            confirm_kill: false,
+            kill_pid: None,
+            notice: None,
+            notice_is_error: false,
+        }
+    }
+}
+
+impl App {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.detail = false;
+        self.process_detail = None;
+        self.confirm_kill = false;
+        self.kill_pid = None;
+        self.searching = false;
+    }
+
+    pub fn next_tab(&mut self) {
+        self.set_tab(self.tab.next());
+    }
+
+    pub fn prev_tab(&mut self) {
+        self.set_tab(self.tab.prev());
+    }
+
+    /// Reconcile selections with fresh data: keep the same process/disk/interface
+    /// selected even when sorting or the list itself changes.
+    pub fn sync(&mut self, snapshot: &Snapshot, processes: &[ProcessInfo]) {
+        self.sync_process_selection(processes);
+
+        if let Some(mount) = self.selected_disk.as_deref()
+            && let Some(index) = snapshot
+                .disks
+                .iter()
+                .position(|disk| disk.mount_point == mount)
+        {
+            self.disk_list.cursor = index;
+        }
+        self.disk_list.clamp(snapshot.disks.len());
+        self.selected_disk = snapshot
+            .disks
+            .get(self.disk_list.cursor)
+            .map(|disk| disk.mount_point.clone());
+
+        let networks = tab_networks(snapshot);
+        if let Some(name) = self.selected_network.as_deref()
+            && let Some(index) = networks.iter().position(|network| network.name == name)
+        {
+            self.network_list.cursor = index;
+        }
+        self.network_list.clamp(networks.len());
+        self.selected_network = networks
+            .get(self.network_list.cursor)
+            .map(|network| network.name.clone());
+
+        if let Some(pid) = self.kill_pid
+            && Some(pid) != self.selected_process
+        {
+            self.cancel_kill();
+        }
+    }
+
+    fn sync_process_selection(&mut self, processes: &[ProcessInfo]) {
+        let visible = self.visible_processes(processes);
+        if let Some(pid) = self.selected_process
+            && let Some(index) = visible.iter().position(|process| process.pid == pid)
+        {
+            self.process_list.cursor = index;
+        }
+        self.process_list.clamp(visible.len());
+        self.selected_process = visible
+            .get(self.process_list.cursor)
+            .map(|process| process.pid);
+    }
+
+    /// All processes in the current sort order, ignoring the search filter.
+    pub fn sorted_processes<'a>(&self, processes: &'a [ProcessInfo]) -> Vec<&'a ProcessInfo> {
+        let mut list = processes.iter().collect::<Vec<_>>();
+        self.sort_processes(&mut list);
+        list
+    }
+
+    /// Processes matching the search filter, in the current sort order.
+    pub fn visible_processes<'a>(&self, processes: &'a [ProcessInfo]) -> Vec<&'a ProcessInfo> {
+        let needle = self.filter.to_lowercase();
+        let pid_needle = self.filter.trim();
+        let mut list = processes
+            .iter()
+            .filter(|process| {
+                if needle.is_empty() {
+                    return true;
+                }
+                process.name.to_lowercase().contains(&needle)
+                    || (!pid_needle.is_empty() && process.pid.to_string().contains(pid_needle))
+            })
+            .collect::<Vec<_>>();
+        self.sort_processes(&mut list);
+        list
+    }
+
+    fn sort_processes(&self, list: &mut [&ProcessInfo]) {
+        list.sort_by(|a, b| {
+            let order = match self.sort {
+                SortKey::Cpu => a.cpu_percent.total_cmp(&b.cpu_percent),
+                SortKey::Memory => a.memory.cmp(&b.memory),
+                SortKey::DiskRead => a.disk_read.cmp(&b.disk_read),
+                SortKey::DiskWrite => a.disk_written.cmp(&b.disk_written),
+                SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortKey::Pid => a.pid.cmp(&b.pid),
+            };
+            if self.descending {
+                order.reverse()
+            } else {
+                order
+            }
+        });
+    }
+
+    pub fn sort_label(&self) -> &'static str {
+        self.sort.label()
+    }
+
+    pub fn sort_direction(&self) -> &'static str {
+        if self.descending { "↓" } else { "↑" }
+    }
+
+    pub fn cycle_sort(&mut self, processes: &[ProcessInfo]) {
+        self.sort = self.sort.next();
+        self.descending = self.sort.default_descending();
+        self.sync_process_selection(processes);
+    }
+
+    pub fn toggle_sort_direction(&mut self, processes: &[ProcessInfo]) {
+        self.descending = !self.descending;
+        self.sync_process_selection(processes);
+    }
+
+    pub fn start_search(&mut self) {
+        self.searching = true;
+        self.confirm_kill = false;
+    }
+
+    pub fn push_search(&mut self, ch: char, processes: &[ProcessInfo]) {
+        self.filter.push(ch);
+        self.sync_process_selection(processes);
+    }
+
+    pub fn backspace_search(&mut self, processes: &[ProcessInfo]) {
+        self.filter.pop();
+        self.sync_process_selection(processes);
+    }
+
+    pub fn apply_search(&mut self) {
+        self.searching = false;
+    }
+
+    pub fn cancel_search(&mut self, processes: &[ProcessInfo]) {
+        self.searching = false;
+        self.filter.clear();
+        self.sync_process_selection(processes);
+    }
+
+    pub fn clear_filter(&mut self, processes: &[ProcessInfo]) {
+        self.filter.clear();
+        self.sync_process_selection(processes);
+    }
+
+    pub fn move_selection(&mut self, delta: isize, snapshot: &Snapshot, processes: &[ProcessInfo]) {
+        if self.detail {
+            return;
+        }
+
+        match self.tab {
+            Tab::Overview => {}
+            Tab::Processes => {
+                let visible = self.visible_processes(processes);
+                self.process_list.move_by(delta, visible.len());
+                self.selected_process = visible
+                    .get(self.process_list.cursor)
+                    .map(|process| process.pid);
+            }
+            Tab::Disks => {
+                self.disk_list.move_by(delta, snapshot.disks.len());
+                self.selected_disk = snapshot
+                    .disks
+                    .get(self.disk_list.cursor)
+                    .map(|disk| disk.mount_point.clone());
+            }
+            Tab::Network => {
+                let networks = tab_networks(snapshot);
+                self.network_list.move_by(delta, networks.len());
+                self.selected_network = networks
+                    .get(self.network_list.cursor)
+                    .map(|network| network.name.clone());
+            }
+        }
+    }
+
+    pub fn jump_selection(&mut self, end: bool, snapshot: &Snapshot, processes: &[ProcessInfo]) {
+        if self.detail {
+            return;
+        }
+
+        match self.tab {
+            Tab::Overview => {}
+            Tab::Processes => {
+                let visible = self.visible_processes(processes);
+                self.process_list.jump(end, visible.len());
+                self.selected_process = visible
+                    .get(self.process_list.cursor)
+                    .map(|process| process.pid);
+            }
+            Tab::Disks => {
+                self.disk_list.jump(end, snapshot.disks.len());
+                self.selected_disk = snapshot
+                    .disks
+                    .get(self.disk_list.cursor)
+                    .map(|disk| disk.mount_point.clone());
+            }
+            Tab::Network => {
+                let networks = tab_networks(snapshot);
+                self.network_list.jump(end, networks.len());
+                self.selected_network = networks
+                    .get(self.network_list.cursor)
+                    .map(|network| network.name.clone());
+            }
+        }
+    }
+
+    pub fn open_detail(&mut self) -> bool {
+        if self.tab == Tab::Overview || self.detail || self.searching {
+            return false;
+        }
+        let has_selection = match self.tab {
+            Tab::Overview => false,
+            Tab::Processes => self.selected_process.is_some(),
+            Tab::Disks => self.selected_disk.is_some(),
+            Tab::Network => self.selected_network.is_some(),
+        };
+        if !has_selection {
+            return false;
+        }
+        self.detail = true;
+        true
+    }
+
+    pub fn close_detail(&mut self) {
+        self.detail = false;
+        self.process_detail = None;
+        self.confirm_kill = false;
+        self.kill_pid = None;
+    }
+
+    pub fn request_kill(&mut self) -> bool {
+        if !self.detail || self.tab != Tab::Processes {
+            return false;
+        }
+        let Some(pid) = self.selected_process else {
+            return false;
+        };
+        self.confirm_kill = true;
+        self.kill_pid = Some(pid);
+        true
+    }
+
+    pub fn cancel_kill(&mut self) {
+        self.confirm_kill = false;
+        self.kill_pid = None;
+    }
+
+    pub fn finish_kill(&mut self, result: Result<String, String>) {
+        self.confirm_kill = false;
+        self.kill_pid = None;
+
+        match result {
+            Ok(message) => {
+                self.notice = Some(message);
+                self.notice_is_error = false;
+                self.close_detail();
+            }
+            Err(message) => {
+                self.notice = Some(message);
+                self.notice_is_error = true;
+            }
+        }
+    }
+
+    pub fn clear_notice(&mut self) {
+        self.notice = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::collect::*;
+
+    fn snapshot() -> Snapshot {
+        Snapshot {
+            timestamp: 0,
+            uptime_secs: 100,
+            host: HostInfo {
+                hostname: "testbox".to_string(),
+                os: "TestOS".to_string(),
+                kernel: "1".to_string(),
+                arch: "x86_64".to_string(),
+            },
+            cpu: CpuInfo {
+                brand: "CPU".to_string(),
+                logical_cores: 4,
+                physical_cores: Some(4),
+                usage_percent: 10.0,
+                per_core: vec![10.0; 4],
+            },
+            memory: MemoryInfo {
+                total: 100,
+                used: 50,
+                available: 50,
+                percent: 50.0,
+            },
+            swap: SwapInfo {
+                total: 0,
+                used: 0,
+                percent: 0.0,
+            },
+            load: LoadInfo {
+                one: 0.0,
+                five: 0.0,
+                fifteen: 0.0,
+            },
+            disks: vec![DiskInfo {
+                name: "disk0".to_string(),
+                file_system: "apfs".to_string(),
+                mount_point: "/".to_string(),
+                kind: "SSD".to_string(),
+                removable: false,
+                read_only: false,
+                total: 100,
+                used: 50,
+                available: 50,
+                read_total: 0,
+                written_total: 0,
+                percent: 50.0,
+            }],
+            networks: vec![
+                NetworkInfo {
+                    name: "en0".to_string(),
+                    mac: "-".to_string(),
+                    mtu: 1500,
+                    addresses: vec![],
+                    rx_total: 10,
+                    tx_total: 10,
+                    rx_per_sec: 1.0,
+                    tx_per_sec: 1.0,
+                    packets_rx: 1,
+                    packets_tx: 1,
+                    errors_rx: 0,
+                    errors_tx: 0,
+                },
+                NetworkInfo {
+                    name: "lo0".to_string(),
+                    mac: "-".to_string(),
+                    mtu: 1500,
+                    addresses: vec![],
+                    rx_total: 10,
+                    tx_total: 10,
+                    rx_per_sec: 1.0,
+                    tx_per_sec: 1.0,
+                    packets_rx: 1,
+                    packets_tx: 1,
+                    errors_rx: 0,
+                    errors_tx: 0,
+                },
+            ],
+            processes: ProcessSummary {
+                total: 2,
+                by_cpu: vec![],
+                by_memory: vec![],
+            },
+        }
+    }
+
+    fn process(pid: u32, name: &str, cpu: f32, memory: u64) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            name: name.to_string(),
+            cpu_percent: cpu,
+            memory,
+            disk_read: 0,
+            disk_written: 0,
+        }
+    }
+
+    fn processes(ids: &[u32]) -> Vec<ProcessInfo> {
+        ids.iter()
+            .map(|pid| process(*pid, &format!("proc-{pid}"), 0.0, 0))
+            .collect()
+    }
+
+    #[test]
+    fn cycles_tabs_in_both_directions() {
+        let mut app = App::new();
+        assert_eq!(app.tab, Tab::Overview);
+        app.next_tab();
+        assert_eq!(app.tab, Tab::Processes);
+        app.prev_tab();
+        assert_eq!(app.tab, Tab::Overview);
+        app.prev_tab();
+        assert_eq!(app.tab, Tab::Network);
+    }
+
+    #[test]
+    fn keeps_selection_by_pid_across_resorts() {
+        let snapshot = snapshot();
+        let first = processes(&[10, 20, 30]);
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &first);
+        app.move_selection(1, &snapshot, &first);
+        assert_eq!(app.selected_process, Some(20));
+
+        // The list is re-sorted; selection should follow the pid.
+        let reordered = processes(&[30, 20, 10]);
+        app.sync(&snapshot, &reordered);
+        assert_eq!(app.selected_process, Some(20));
+        assert_eq!(app.process_list.cursor, 1);
+    }
+
+    #[test]
+    fn cursor_clamps_when_selected_process_disappears() {
+        let snapshot = snapshot();
+        let first = processes(&[10, 20]);
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &first);
+        app.move_selection(1, &snapshot, &first);
+        assert_eq!(app.selected_process, Some(20));
+
+        let shorter = processes(&[10]);
+        app.sync(&snapshot, &shorter);
+        assert_eq!(app.selected_process, Some(10));
+        assert_eq!(app.process_list.cursor, 0);
+    }
+
+    #[test]
+    fn ignores_loopback_in_network_tab() {
+        let snapshot = snapshot();
+        let mut app = App::new();
+        app.sync(&snapshot, &processes(&[10]));
+        app.set_tab(Tab::Network);
+        assert_eq!(app.selected_network.as_deref(), Some("en0"));
+
+        app.move_selection(1, &snapshot, &processes(&[10]));
+        assert_eq!(app.selected_network.as_deref(), Some("en0"));
+    }
+
+    #[test]
+    fn opens_and_closes_details_only_outside_overview() {
+        let snapshot = snapshot();
+        let processes = processes(&[10]);
+        let mut app = App::new();
+        app.sync(&snapshot, &processes);
+
+        assert!(!app.open_detail());
+        app.set_tab(Tab::Processes);
+        assert!(app.open_detail());
+        assert!(app.detail);
+        app.close_detail();
+        assert!(!app.detail);
+    }
+
+    #[test]
+    fn scroll_keeps_cursor_visible() {
+        let mut list = ListState {
+            cursor: 5,
+            offset: 0,
+        };
+        list.scroll(3);
+        assert_eq!(list.offset, 3);
+        list.cursor = 2;
+        list.scroll(3);
+        assert_eq!(list.offset, 2);
+    }
+
+    #[test]
+    fn filters_by_name_and_pid() {
+        let list = vec![
+            process(1, "Finder", 1.0, 10),
+            process(2, "firefox", 2.0, 20),
+            process(42, "node", 3.0, 30),
+        ];
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot(), &list);
+
+        app.start_search();
+        for ch in "fin".chars() {
+            app.push_search(ch, &list);
+        }
+        let visible = app.visible_processes(&list);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].pid, 1);
+
+        app.cancel_search(&list);
+        app.start_search();
+        for ch in "42".chars() {
+            app.push_search(ch, &list);
+        }
+        let visible = app.visible_processes(&list);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].pid, 42);
+    }
+
+    #[test]
+    fn filtering_preserves_selection_when_still_visible() {
+        let list = vec![process(1, "alpha", 1.0, 10), process(2, "beta", 2.0, 20)];
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot(), &list);
+        // CPU sort puts "beta" first.
+        assert_eq!(app.selected_process, Some(2));
+
+        app.start_search();
+        app.push_search('b', &list);
+        assert_eq!(app.selected_process, Some(2));
+
+        app.push_search('x', &list);
+        assert_eq!(app.selected_process, None);
+        app.backspace_search(&list);
+        assert_eq!(app.selected_process, Some(2));
+    }
+
+    #[test]
+    fn sorts_by_memory_and_name() {
+        let list = vec![
+            process(1, "beta", 50.0, 10),
+            process(2, "alpha", 5.0, 100),
+            process(3, "gamma", 5.0, 50),
+        ];
+        let mut app = App::new();
+
+        app.sort = SortKey::Memory;
+        app.descending = true;
+        let order = app
+            .sorted_processes(&list)
+            .into_iter()
+            .map(|process| process.pid)
+            .collect::<Vec<_>>();
+        assert_eq!(order, [2, 3, 1]);
+
+        app.sort = SortKey::Name;
+        app.descending = false;
+        let order = app
+            .sorted_processes(&list)
+            .into_iter()
+            .map(|process| process.name.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(order, ["alpha", "beta", "gamma"]);
+    }
+
+    #[test]
+    fn sorts_by_disk_io() {
+        let list = vec![
+            ProcessInfo {
+                pid: 1,
+                name: "one".to_string(),
+                cpu_percent: 0.0,
+                memory: 0,
+                disk_read: 30,
+                disk_written: 5,
+            },
+            ProcessInfo {
+                pid: 2,
+                name: "two".to_string(),
+                cpu_percent: 0.0,
+                memory: 0,
+                disk_read: 10,
+                disk_written: 50,
+            },
+            ProcessInfo {
+                pid: 3,
+                name: "three".to_string(),
+                cpu_percent: 0.0,
+                memory: 0,
+                disk_read: 20,
+                disk_written: 20,
+            },
+        ];
+        let mut app = App::new();
+
+        app.sort = SortKey::DiskRead;
+        app.descending = true;
+        let order = app
+            .sorted_processes(&list)
+            .into_iter()
+            .map(|process| process.pid)
+            .collect::<Vec<_>>();
+        assert_eq!(order, [1, 3, 2]);
+
+        app.sort = SortKey::DiskWrite;
+        let order = app
+            .sorted_processes(&list)
+            .into_iter()
+            .map(|process| process.pid)
+            .collect::<Vec<_>>();
+        assert_eq!(order, [2, 3, 1]);
+    }
+
+    #[test]
+    fn cycling_sort_keeps_selection() {
+        let list = vec![
+            process(1, "one", 1.0, 30),
+            process(2, "two", 9.0, 20),
+            process(3, "three", 5.0, 10),
+        ];
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot(), &list);
+        assert_eq!(app.selected_process, Some(2));
+
+        app.cycle_sort(&list);
+        assert_eq!(app.sort, SortKey::Memory);
+        assert!(app.descending);
+        assert_eq!(app.selected_process, Some(2));
+    }
+
+    #[test]
+    fn kill_requires_process_detail() {
+        let snapshot = snapshot();
+        let processes = processes(&[10]);
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &processes);
+
+        assert!(!app.request_kill());
+        assert!(app.open_detail());
+        assert!(app.request_kill());
+        assert!(app.confirm_kill);
+        assert_eq!(app.kill_pid, Some(10));
+        app.cancel_kill();
+        assert!(!app.confirm_kill);
+    }
+
+    #[test]
+    fn successful_kill_closes_detail() {
+        let snapshot = snapshot();
+        let processes = processes(&[10]);
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &processes);
+        assert!(app.open_detail());
+        assert!(app.request_kill());
+
+        app.finish_kill(Ok("asked 10 to stop".to_string()));
+        assert!(!app.detail);
+        assert!(!app.confirm_kill);
+        assert_eq!(app.notice.as_deref(), Some("asked 10 to stop"));
+        assert!(!app.notice_is_error);
+    }
+}

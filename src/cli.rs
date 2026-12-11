@@ -1,60 +1,57 @@
 use std::time::Duration;
 
-use clap::{Parser, Subcommand};
+use clap::Parser;
 
 /// A small, fast system monitor for the terminal.
 ///
-/// `rmonitor` prints a single snapshot by default and can redraw it
-/// continuously in watch mode. Use `--json` for machine-readable output.
+/// `rmonitor` starts a live view and refreshes it every second. Use
+/// `--snapshot` for a one-off report or `--json` for machine-readable output.
 #[derive(Debug, Parser)]
 #[command(
     name = "rmonitor",
     version,
     about = "A small, fast system monitor for the terminal",
-    disable_help_subcommand = true,
     max_term_width = 100
 )]
 pub struct Cli {
-    #[command(subcommand)]
-    pub command: Option<Command>,
-
-    /// Refresh interval for `watch` (e.g. 100ms, 1s, 2.5)
+    /// Refresh interval in watch mode (e.g. 100ms, 1s, 2.5)
     #[arg(
         short,
         long,
-        global = true,
         default_value = "1s",
         value_name = "DURATION",
         value_parser = parse_interval
     )]
     pub interval: Duration,
 
-    /// Number of processes to list
+    /// Number of processes shown in the overview and JSON
     #[arg(
         short = 'n',
         long,
-        global = true,
         default_value_t = 5,
         value_name = "N",
         value_parser = clap::value_parser!(u64).range(1..=50)
     )]
     pub top: u64,
 
-    /// Print one snapshot as JSON
-    #[arg(long, global = true)]
+    /// Print a single snapshot and exit instead of watching
+    #[arg(short = 's', long)]
+    pub snapshot: bool,
+
+    /// Print one snapshot as JSON (implies --snapshot)
+    #[arg(long)]
     pub json: bool,
 
     /// Disable ANSI colors
-    #[arg(long, global = true)]
+    #[arg(long)]
     pub no_color: bool,
 }
 
-#[derive(Debug, Clone, Copy, Subcommand)]
-pub enum Command {
-    /// Print one snapshot and exit (default)
-    Snapshot,
-    /// Redraw the snapshot continuously until `q` is pressed
-    Watch,
+impl Cli {
+    /// `--json` is inherently a one-off, so it implies `--snapshot`.
+    pub fn one_shot(&self) -> bool {
+        self.snapshot || self.json
+    }
 }
 
 /// Parse an interval such as `500ms`, `2s` or a bare number of seconds.
@@ -110,5 +107,21 @@ mod tests {
         assert!(parse_interval("-1s").is_err());
         assert!(parse_interval("50ms").is_err());
         assert!(parse_interval("2h").is_err());
+    }
+
+    #[test]
+    fn watch_is_the_default() {
+        let cli = Cli::try_parse_from(["rmonitor"]).unwrap();
+        assert!(!cli.one_shot());
+        assert_eq!(cli.interval, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn snapshot_and_json_are_one_shot() {
+        let snapshot = Cli::try_parse_from(["rmonitor", "--snapshot"]).unwrap();
+        assert!(snapshot.one_shot());
+
+        let json = Cli::try_parse_from(["rmonitor", "--json"]).unwrap();
+        assert!(json.one_shot());
     }
 }

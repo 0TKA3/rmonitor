@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use sysinfo::{Disks, MINIMUM_CPU_UPDATE_INTERVAL, Networks, ProcessesToUpdate, System};
+use sysinfo::{Disks, MINIMUM_CPU_UPDATE_INTERVAL, Networks, Pid, ProcessesToUpdate, System};
 
 /// A complete point-in-time view of the machine.
 #[derive(Debug, Clone, Serialize)]
@@ -64,19 +64,31 @@ pub struct DiskInfo {
     pub name: String,
     pub file_system: String,
     pub mount_point: String,
+    pub kind: String,
+    pub removable: bool,
+    pub read_only: bool,
     pub total: u64,
     pub used: u64,
     pub available: u64,
+    pub read_total: u64,
+    pub written_total: u64,
     pub percent: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct NetworkInfo {
     pub name: String,
+    pub mac: String,
+    pub mtu: u64,
+    pub addresses: Vec<String>,
     pub rx_total: u64,
     pub tx_total: u64,
     pub rx_per_sec: f64,
     pub tx_per_sec: f64,
+    pub packets_rx: u64,
+    pub packets_tx: u64,
+    pub errors_rx: u64,
+    pub errors_tx: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -85,6 +97,25 @@ pub struct ProcessInfo {
     pub name: String,
     pub cpu_percent: f32,
     pub memory: u64,
+    pub disk_read: u64,
+    pub disk_written: u64,
+}
+
+/// Extra information shown on the process detail screen.
+#[derive(Debug, Clone, Serialize)]
+pub struct ProcessDetail {
+    pub pid: u32,
+    pub name: String,
+    pub status: String,
+    pub cpu_percent: f32,
+    pub memory: u64,
+    pub virtual_memory: u64,
+    pub parent: Option<u32>,
+    pub run_time_secs: u64,
+    pub exe: Option<String>,
+    pub command: String,
+    pub disk_read_bytes: u64,
+    pub disk_written_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -104,6 +135,7 @@ pub struct Collector {
     net_baseline_at: Instant,
     host: HostInfo,
     top: usize,
+    processes: Vec<ProcessInfo>,
 }
 
 impl Collector {
@@ -140,6 +172,7 @@ impl Collector {
             net_baseline_at,
             host,
             top: top.max(1),
+            processes: Vec::new(),
         }
     }
 
@@ -164,10 +197,25 @@ impl Collector {
 
             networks.push(NetworkInfo {
                 name: name.clone(),
+                mac: if data.mac_address().is_unspecified() {
+                    "-".to_string()
+                } else {
+                    data.mac_address().to_string()
+                },
+                mtu: data.mtu(),
+                addresses: data
+                    .ip_networks()
+                    .iter()
+                    .map(|network| network.to_string())
+                    .collect(),
                 rx_total: rx,
                 tx_total: tx,
                 rx_per_sec: rx.saturating_sub(prev_rx) as f64 / elapsed,
                 tx_per_sec: tx.saturating_sub(prev_tx) as f64 / elapsed,
+                packets_rx: data.total_packets_received(),
+                packets_tx: data.total_packets_transmitted(),
+                errors_rx: data.total_errors_on_received(),
+                errors_tx: data.total_errors_on_transmitted(),
             });
         }
         self.net_baseline = network_totals(&self.networks);
@@ -192,29 +240,26 @@ impl Collector {
 
         let mut processes = Vec::with_capacity(self.sys.processes().len());
         for (pid, process) in self.sys.processes() {
-            let mut name = process.name().to_string_lossy().trim().to_string();
-            if name.is_empty() {
-                name = process
-                    .exe()
-                    .and_then(|path| path.file_name())
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| format!("pid {}", pid.as_u32()));
-            }
+            let disk = process.disk_usage();
             processes.push(ProcessInfo {
                 pid: pid.as_u32(),
-                name,
+                name: process_display_name(process, pid.as_u32()),
                 cpu_percent: process.cpu_usage(),
                 memory: process.memory(),
+                disk_read: disk.total_read_bytes,
+                disk_written: disk.total_written_bytes,
             });
         }
         let process_count = processes.len();
 
-        let mut by_cpu = processes.clone();
-        by_cpu.sort_by(|a, b| b.cpu_percent.total_cmp(&a.cpu_percent));
-        by_cpu.truncate(self.top);
+        processes.sort_by(|a, b| b.cpu_percent.total_cmp(&a.cpu_percent));
+        let by_cpu = processes.iter().take(self.top).cloned().collect();
 
-        processes.sort_by(|a, b| b.memory.cmp(&a.memory));
-        processes.truncate(self.top);
+        let mut by_memory = processes.clone();
+        by_memory.sort_by(|a, b| b.memory.cmp(&a.memory));
+        by_memory.truncate(self.top);
+
+        self.processes = processes;
 
         let load = System::load_average();
 
@@ -227,13 +272,19 @@ impl Collector {
                 let total = disk.total_space();
                 let available = disk.available_space();
                 let used = total.saturating_sub(available);
+                let usage = disk.usage();
                 DiskInfo {
                     name: disk.name().to_string_lossy().into_owned(),
                     file_system: disk.file_system().to_string_lossy().into_owned(),
                     mount_point: disk.mount_point().to_string_lossy().into_owned(),
+                    kind: disk.kind().to_string(),
+                    removable: disk.is_removable(),
+                    read_only: disk.is_read_only(),
                     total,
                     used,
                     available,
+                    read_total: usage.total_read_bytes,
+                    written_total: usage.total_written_bytes,
                     percent: percent(used, total),
                 }
             })
@@ -275,10 +326,99 @@ impl Collector {
             processes: ProcessSummary {
                 total: process_count,
                 by_cpu,
-                by_memory: processes,
+                by_memory,
             },
         }
     }
+
+    /// The full process list from the latest snapshot, sorted by CPU usage.
+    pub fn processes(&self) -> &[ProcessInfo] {
+        &self.processes
+    }
+
+    /// Collect extra fields for the process detail screen.
+    pub fn process_detail(&self, pid: u32) -> Option<ProcessDetail> {
+        let process = self.sys.process(Pid::from_u32(pid))?;
+        let command = process
+            .cmd()
+            .iter()
+            .map(|part| part.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let exe = process
+            .exe()
+            .map(|path| path.to_string_lossy().into_owned());
+
+        Some(ProcessDetail {
+            pid,
+            name: process_display_name(process, pid),
+            status: process.status().to_string(),
+            cpu_percent: process.cpu_usage(),
+            memory: process.memory(),
+            virtual_memory: process.virtual_memory(),
+            parent: process.parent().map(|parent| parent.as_u32()),
+            run_time_secs: process.run_time(),
+            command: if command.is_empty() {
+                exe.clone().unwrap_or_default()
+            } else {
+                command
+            },
+            exe,
+            disk_read_bytes: process.disk_usage().total_read_bytes,
+            disk_written_bytes: process.disk_usage().total_written_bytes,
+        })
+    }
+
+    /// Ask a process to stop gracefully (SIGTERM) or force it (SIGKILL on Unix).
+    pub fn kill_process(&self, pid: u32, force: bool) -> Result<String, String> {
+        if pid <= 1 {
+            return Err(format!("refusing to signal pid {pid}"));
+        }
+
+        let process = self
+            .sys
+            .process(Pid::from_u32(pid))
+            .ok_or_else(|| format!("process {pid} no longer exists"))?;
+
+        #[cfg(unix)]
+        {
+            let signal = if force {
+                sysinfo::Signal::Kill
+            } else {
+                sysinfo::Signal::Term
+            };
+            match process.kill_with(signal) {
+                Some(true) => Ok(if force {
+                    format!("force-killed {pid}")
+                } else {
+                    format!("asked {pid} to stop")
+                }),
+                Some(false) => Err(format!("could not signal {pid} (permission denied?)")),
+                None => Err(format!("process {pid} no longer exists")),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = force;
+            if process.kill() {
+                Ok(format!("process {pid} terminated"))
+            } else {
+                Err(format!("could not terminate {pid}"))
+            }
+        }
+    }
+}
+
+fn process_display_name(process: &sysinfo::Process, pid: u32) -> String {
+    let name = process.name().to_string_lossy().trim().to_string();
+    if !name.is_empty() {
+        return name;
+    }
+    process
+        .exe()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| format!("pid {pid}"))
 }
 
 fn network_totals(networks: &Networks) -> HashMap<String, (u64, u64)> {
@@ -300,6 +440,35 @@ fn percent(used: u64, total: u64) -> f32 {
     } else {
         (used as f64 / total as f64 * 100.0) as f32
     }
+}
+
+pub fn is_noise_interface(name: &str) -> bool {
+    matches!(name, "lo" | "lo0") || name.starts_with("awdl") || name.starts_with("llw")
+}
+
+/// Interfaces for the network tab: no loopback or Apple peer-to-peer
+/// interfaces, sorted by name so the list stays stable while navigating.
+pub fn tab_networks(snapshot: &Snapshot) -> Vec<&NetworkInfo> {
+    let mut networks = snapshot
+        .networks
+        .iter()
+        .filter(|network| !is_noise_interface(&network.name))
+        .collect::<Vec<_>>();
+    networks.sort_by(|a, b| a.name.cmp(&b.name));
+    networks
+}
+
+/// Interfaces for the compact overview: drop idle ones as well.
+pub fn overview_networks(snapshot: &Snapshot) -> Vec<&NetworkInfo> {
+    snapshot
+        .networks
+        .iter()
+        .filter(|network| !is_noise_interface(&network.name))
+        .filter(|network| {
+            network.rx_per_sec + network.tx_per_sec >= 1.0
+                || network.rx_total + network.tx_total >= 1024 * 1024
+        })
+        .collect()
 }
 
 /// Hide pseudo filesystems that are not useful to monitor.
@@ -335,4 +504,73 @@ fn monitorable_disk(disk: &sysinfo::Disk) -> bool {
             | "hugetlbfs"
             | "devpts"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn reads_own_process_details() {
+        let mut collector = Collector::new(3);
+        let _ = collector.snapshot();
+
+        let detail = collector
+            .process_detail(std::process::id())
+            .expect("current process should be visible");
+
+        assert_eq!(detail.pid, std::process::id());
+        assert!(!detail.name.is_empty());
+        assert!(!detail.status.is_empty());
+    }
+
+    #[test]
+    fn keeps_full_process_list_sorted_by_cpu() {
+        let mut collector = Collector::new(2);
+        let snapshot = collector.snapshot();
+
+        assert!(collector.processes().len() >= snapshot.processes.by_cpu.len());
+        assert!(snapshot.processes.by_cpu.len() <= 2);
+
+        let listed = collector.processes();
+        for pair in listed.windows(2) {
+            assert!(pair[0].cpu_percent >= pair[1].cpu_percent);
+        }
+    }
+
+    #[test]
+    fn refuses_dangerous_kills() {
+        let collector = Collector::new(1);
+        assert!(collector.kill_process(0, false).is_err());
+        assert!(collector.kill_process(1, false).is_err());
+        assert!(collector.kill_process(999_999_999, false).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminates_a_child_process() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let collector = Collector::new(1);
+
+        let message = collector
+            .kill_process(child.id(), false)
+            .expect("signal child");
+        assert!(message.contains("asked"), "{message}");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if child.try_wait().expect("wait for child").is_some() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                panic!("child did not exit after being asked to stop");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }

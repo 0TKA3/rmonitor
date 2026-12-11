@@ -6,7 +6,8 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifier
 use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor, execute, queue};
 
-use crate::collect::Collector;
+use crate::app::{App, Tab as AppTab};
+use crate::collect::{Collector, ProcessInfo, Snapshot};
 use crate::format;
 use crate::render::Renderer;
 use crate::terminal_size;
@@ -19,6 +20,14 @@ impl Drop for TerminalGuard {
         let _ = terminal::disable_raw_mode();
         let _ = execute!(std::io::stdout(), LeaveAlternateScreen, cursor::Show);
     }
+}
+
+enum KeyAction {
+    Ignored,
+    Handled,
+    Refresh,
+    Quit,
+    KillSelf { pid: u32, force: bool },
 }
 
 pub fn run(interval: Duration, top: usize, color: bool) -> Result<()> {
@@ -46,19 +55,250 @@ pub fn run(interval: Duration, top: usize, color: bool) -> Result<()> {
     let mut out = std::io::stdout().lock();
     execute!(out, EnterAlternateScreen, cursor::Hide)?;
 
+    let mut snapshot = collector.snapshot();
+    let mut processes = collector.processes().to_vec();
+    let mut app = App::new();
+    app.sync(&snapshot, &processes);
+    let hint = format!("every {}", format::interval(interval));
+    let mut next_refresh = Instant::now() + interval;
+
     loop {
         let (width, height) = terminal_size();
         let renderer = Renderer::new(color, width, height);
-        let snapshot = collector.snapshot();
-        let hint = format!("q quit · r refresh · every {}", format::interval(interval));
-        let frame = renderer.render(&snapshot, Some(&hint));
-
+        let frame = renderer.render_interactive(&snapshot, &processes, &mut app, &hint);
         draw(&mut out, &frame, height)?;
 
-        if !wait_for_input(interval)? {
-            return Ok(());
+        let mut refresh = false;
+        loop {
+            let now = Instant::now();
+            if now >= next_refresh {
+                refresh = true;
+                break;
+            }
+
+            if event::poll(next_refresh - now)? {
+                match event::read()? {
+                    Event::Key(key) => {
+                        match handle_key(key, &mut app, &snapshot, &processes, &collector) {
+                            KeyAction::Quit => return Ok(()),
+                            KeyAction::Refresh => {
+                                refresh = true;
+                                break;
+                            }
+                            KeyAction::KillSelf { pid, force } => {
+                                // Restore the terminal before signaling ourselves:
+                                // a successful self-kill never returns to this loop.
+                                leave_screen(&mut out);
+                                let result = collector.kill_process(pid, force);
+
+                                // If the signal failed, bring the UI back.
+                                terminal::enable_raw_mode()?;
+                                execute!(out, EnterAlternateScreen, cursor::Hide)?;
+                                app.finish_kill(result);
+                                refresh = true;
+                                break;
+                            }
+                            KeyAction::Handled => break,
+                            KeyAction::Ignored => {}
+                        }
+                    }
+                    Event::Resize(_, _) => break,
+                    _ => {}
+                }
+            } else {
+                refresh = true;
+                break;
+            }
+        }
+
+        if refresh {
+            snapshot = collector.snapshot();
+            processes = collector.processes().to_vec();
+            app.sync(&snapshot, &processes);
+            update_detail(&mut app, &collector);
+            next_refresh = Instant::now() + interval;
         }
     }
+}
+
+fn handle_key(
+    key: KeyEvent,
+    app: &mut App,
+    snapshot: &Snapshot,
+    processes: &[ProcessInfo],
+    collector: &Collector,
+) -> KeyAction {
+    use KeyCode::*;
+
+    if key.kind != KeyEventKind::Press {
+        return KeyAction::Ignored;
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == Char('c') {
+        return KeyAction::Quit;
+    }
+
+    if app.searching {
+        return match key.code {
+            Esc => {
+                app.cancel_search(processes);
+                KeyAction::Handled
+            }
+            Enter => {
+                app.apply_search();
+                KeyAction::Handled
+            }
+            Backspace => {
+                app.backspace_search(processes);
+                KeyAction::Handled
+            }
+            Tab => {
+                app.apply_search();
+                app.next_tab();
+                KeyAction::Handled
+            }
+            BackTab => {
+                app.apply_search();
+                app.prev_tab();
+                KeyAction::Handled
+            }
+            Char(ch)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                app.push_search(ch, processes);
+                KeyAction::Handled
+            }
+            _ => KeyAction::Ignored,
+        };
+    }
+
+    if key.code == Char('q') {
+        return KeyAction::Quit;
+    }
+
+    if app.confirm_kill {
+        return match key.code {
+            Char('y') => perform_kill(app, collector, false),
+            Char('K') => perform_kill(app, collector, true),
+            Char('n') | Esc | Left => {
+                app.cancel_kill();
+                KeyAction::Handled
+            }
+            _ => KeyAction::Ignored,
+        };
+    }
+
+    app.clear_notice();
+
+    match key.code {
+        Char('r') => KeyAction::Refresh,
+        Char('/') if app.tab == AppTab::Processes && !app.detail => {
+            app.start_search();
+            KeyAction::Handled
+        }
+        Char('s') if !app.detail && matches!(app.tab, AppTab::Overview | AppTab::Processes) => {
+            app.cycle_sort(processes);
+            KeyAction::Handled
+        }
+        Char('S') if !app.detail && matches!(app.tab, AppTab::Overview | AppTab::Processes) => {
+            app.toggle_sort_direction(processes);
+            KeyAction::Handled
+        }
+        Char('k') if app.detail && app.tab == AppTab::Processes => {
+            app.request_kill();
+            KeyAction::Handled
+        }
+        Tab => {
+            app.next_tab();
+            KeyAction::Handled
+        }
+        BackTab => {
+            app.prev_tab();
+            KeyAction::Handled
+        }
+        Char(ch @ '1'..='4') => {
+            if let Some(tab) = AppTab::from_index(ch as usize - '1' as usize) {
+                app.set_tab(tab);
+            }
+            KeyAction::Handled
+        }
+        Up => {
+            app.move_selection(-1, snapshot, processes);
+            KeyAction::Handled
+        }
+        Down => {
+            app.move_selection(1, snapshot, processes);
+            KeyAction::Handled
+        }
+        PageUp => {
+            app.move_selection(-10, snapshot, processes);
+            KeyAction::Handled
+        }
+        PageDown => {
+            app.move_selection(10, snapshot, processes);
+            KeyAction::Handled
+        }
+        Home => {
+            app.jump_selection(false, snapshot, processes);
+            KeyAction::Handled
+        }
+        End => {
+            app.jump_selection(true, snapshot, processes);
+            KeyAction::Handled
+        }
+        Right | Enter => {
+            if app.open_detail() {
+                update_detail(app, collector);
+            }
+            KeyAction::Handled
+        }
+        Left | Esc => {
+            if app.detail {
+                app.close_detail();
+            } else if app.tab == AppTab::Processes && !app.filter.is_empty() {
+                app.clear_filter(processes);
+            }
+            KeyAction::Handled
+        }
+        _ => KeyAction::Ignored,
+    }
+}
+
+fn perform_kill(app: &mut App, collector: &Collector, force: bool) -> KeyAction {
+    let Some(pid) = app.kill_pid else {
+        app.cancel_kill();
+        return KeyAction::Handled;
+    };
+
+    if pid == std::process::id() {
+        return KeyAction::KillSelf { pid, force };
+    }
+
+    let result = collector.kill_process(pid, force);
+    let refresh = result.is_ok();
+    app.finish_kill(result);
+
+    if refresh {
+        KeyAction::Refresh
+    } else {
+        KeyAction::Handled
+    }
+}
+
+/// Leave the alternate screen, show the cursor and disable raw mode.
+fn leave_screen(out: &mut impl Write) {
+    let _ = execute!(out, LeaveAlternateScreen, cursor::Show);
+    let _ = out.flush();
+    let _ = terminal::disable_raw_mode();
+}
+
+fn update_detail(app: &mut App, collector: &Collector) {
+    app.process_detail = if app.detail && app.tab == AppTab::Processes {
+        app.selected_process
+            .and_then(|pid| collector.process_detail(pid))
+    } else {
+        None
+    };
 }
 
 /// Redraw in place: overwrite each line and clear anything left over from the
@@ -81,39 +321,4 @@ fn draw(out: &mut impl Write, frame: &str, height: usize) -> Result<()> {
     queue!(out, Clear(ClearType::FromCursorDown))?;
     out.flush()?;
     Ok(())
-}
-
-/// Wait until the refresh interval elapses. Returns `false` when the user
-/// asked to quit.
-fn wait_for_input(interval: Duration) -> Result<bool> {
-    let deadline = Instant::now() + interval;
-
-    loop {
-        let now = Instant::now();
-        if now >= deadline {
-            return Ok(true);
-        }
-
-        if event::poll(deadline - now)? {
-            match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    if is_quit(&key) {
-                        return Ok(false);
-                    }
-                    if key.code == KeyCode::Char('r') {
-                        return Ok(true);
-                    }
-                }
-                Event::Resize(_, _) => return Ok(true),
-                _ => {}
-            }
-        }
-    }
-}
-
-fn is_quit(key: &KeyEvent) -> bool {
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-        return true;
-    }
-    matches!(key.code, KeyCode::Char('q') | KeyCode::Esc)
 }

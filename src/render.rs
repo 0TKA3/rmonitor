@@ -1,18 +1,22 @@
 use std::fmt::Write as _;
 
-use crate::collect::{DiskInfo, NetworkInfo, Snapshot};
+use crate::app::{App, Tab};
+use crate::collect::{self, DiskInfo, NetworkInfo, ProcessInfo, Snapshot};
 use crate::format;
 
 const LABEL_W: usize = 8;
+const FIELD_LABEL_W: usize = 13;
 const METRIC_BAR_MAX: usize = 28;
 const DISK_BAR_MAX: usize = 18;
 const MAX_DISKS: usize = 5;
 const MAX_NETWORKS: usize = 4;
-const PID_W: usize = 6;
-const CPU_W: usize = 6;
-const MEM_W: usize = 8;
+const PID_W: usize = 7;
+const CPU_W: usize = 7;
+const MEM_W: usize = 9;
+const TAB_MIN_WIDTH: usize = 46;
 
 const CYAN: &str = "36";
+const GREEN: &str = "32";
 const YELLOW: &str = "33";
 const RED: &str = "31";
 const DIM: &str = "2";
@@ -27,8 +31,8 @@ struct Layout {
 
 /// Renders snapshots as human-readable text.
 ///
-/// `height` bounds how many lines the output may use (watch mode passes the
-/// terminal height; one-shot snapshots pass `usize::MAX`).
+/// `height` bounds how many lines the interactive view may use (watch mode
+/// passes the terminal height; one-shot snapshots pass `usize::MAX`).
 pub struct Renderer {
     color: bool,
     width: usize,
@@ -45,115 +49,531 @@ impl Renderer {
         }
     }
 
+    /// One-shot dashboard used by the `snapshot` command.
     pub fn render(&self, snapshot: &Snapshot, hint: Option<&str>) -> String {
-        let networks = visible_networks(snapshot);
-        let layout = self.layout(snapshot, networks.len());
+        let networks = collect::overview_networks(snapshot);
+        let layout = self.fit(
+            snapshot.disks.len(),
+            networks.len(),
+            snapshot.processes.by_cpu.len(),
+            self.height,
+            7,
+        );
+        let processes = snapshot.processes.by_cpu.iter().collect::<Vec<_>>();
         let mut out = String::new();
 
-        self.header(&mut out, snapshot, hint);
+        out.push_str(&self.title(snapshot, hint));
+        out.push('\n');
+        out.push_str(&self.meta(snapshot));
+        out.push('\n');
         out.push_str(&self.rule());
         out.push('\n');
         self.metrics(&mut out, snapshot);
-
-        if layout.processes > 0 {
-            self.processes(&mut out, snapshot, layout.processes);
-        }
-        if layout.disks > 0 {
-            self.disks(&mut out, snapshot, layout.disks);
-        }
-        if layout.networks > 0 {
-            self.networks(&mut out, &networks[..layout.networks]);
-        }
+        self.sections(&mut out, snapshot, &processes, &networks, &layout, None);
 
         out
     }
 
-    /// Decide how many rows each section may use so the frame fits the
-    /// terminal. Processes get priority, then disks, then network interfaces.
-    fn layout(&self, snapshot: &Snapshot, network_count: usize) -> Layout {
-        let maximum = Layout {
-            disks: snapshot.disks.len().min(MAX_DISKS),
-            networks: network_count.min(MAX_NETWORKS),
-            processes: snapshot.processes.by_cpu.len(),
+    /// Interactive frame with a tab bar, selection and detail screens.
+    pub fn render_interactive(
+        &self,
+        snapshot: &Snapshot,
+        processes: &[ProcessInfo],
+        app: &mut App,
+        hint: &str,
+    ) -> String {
+        let budget = self.height.saturating_sub(5);
+        let mut content = match app.tab {
+            Tab::Overview => self.overview(snapshot, processes, app, budget),
+            Tab::Processes => self.processes_view(processes, app, budget),
+            Tab::Disks => self.disks_view(snapshot, app, budget),
+            Tab::Network => self.network_view(snapshot, app, budget),
         };
-        let mut layout = maximum;
-
-        let fits = |layout: &Layout| self.line_count(layout) <= self.height;
-
-        while !fits(&layout) && layout.networks > 1 {
-            layout.networks -= 1;
-        }
-        while !fits(&layout) && layout.disks > 1 {
-            layout.disks -= 1;
-        }
-        while !fits(&layout) && layout.processes > 3 {
-            layout.processes -= 1;
-        }
-        while !fits(&layout) && layout.networks > 0 {
-            layout.networks = 0;
-        }
-        while !fits(&layout) && layout.disks > 0 {
-            layout.disks = 0;
-        }
-        while !fits(&layout) && layout.processes > 0 {
-            layout.processes -= 1;
-        }
-
-        // Use any leftover rows, preferring more processes.
-        loop {
-            let mut grew = false;
-
-            if layout.processes < maximum.processes {
-                let mut next = layout;
-                next.processes += 1;
-                if fits(&next) {
-                    layout = next;
-                    grew = true;
-                }
-            }
-            if layout.disks < maximum.disks {
-                let mut next = layout;
-                next.disks += 1;
-                if fits(&next) {
-                    layout = next;
-                    grew = true;
-                }
-            }
-            if layout.networks < maximum.networks {
-                let mut next = layout;
-                next.networks += 1;
-                if fits(&next) {
-                    layout = next;
-                    grew = true;
-                }
-            }
-
-            if !grew {
-                break;
+        if content.len() > budget {
+            content.truncate(budget.saturating_sub(1));
+            if budget > 0 {
+                content.push(self.dim("  …"));
             }
         }
 
-        layout
+        let mut lines = Vec::with_capacity(self.height.min(512));
+        lines.push(self.title(snapshot, Some(hint)));
+        lines.push(self.tab_line(app.tab));
+        lines.push(self.meta(snapshot));
+        lines.push(self.rule());
+        lines.extend(content);
+
+        if self.height > 0 {
+            let with_footer = lines.len() < self.height;
+            let target = if with_footer {
+                self.height - 1
+            } else {
+                self.height
+            };
+            while lines.len() < target {
+                lines.push(String::new());
+            }
+            if with_footer {
+                lines.push(self.footer(app));
+            }
+            lines.truncate(self.height);
+        }
+
+        let mut out = lines.join("\n");
+        out.push('\n');
+        out
     }
 
-    fn line_count(&self, layout: &Layout) -> usize {
-        // Header (2) + rule (1) + metrics (4) + rule after metrics (1).
-        let mut lines = 7;
-        if layout.processes > 0 {
-            // Rule + title + table header + rows.
-            lines += 3 + layout.processes;
+    fn overview(
+        &self,
+        snapshot: &Snapshot,
+        processes: &[ProcessInfo],
+        app: &App,
+        height: usize,
+    ) -> Vec<String> {
+        let networks = collect::overview_networks(snapshot);
+        let layout = self.fit(
+            snapshot.disks.len(),
+            networks.len(),
+            snapshot.processes.by_cpu.len(),
+            height,
+            4,
+        );
+        let sorted = app.sorted_processes(processes);
+        let sort_label = format!("{} {}", app.sort_label(), app.sort_direction());
+
+        let mut body = String::new();
+        self.metrics(&mut body, snapshot);
+        self.sections(
+            &mut body,
+            snapshot,
+            &sorted,
+            &networks,
+            &layout,
+            Some(&sort_label),
+        );
+        body.lines().map(str::to_string).collect()
+    }
+
+    fn processes_view(
+        &self,
+        processes: &[ProcessInfo],
+        app: &mut App,
+        budget: usize,
+    ) -> Vec<String> {
+        if app.detail {
+            return self.process_detail_view(app);
         }
-        if layout.disks > 0 {
-            // Rule + title + rows.
-            lines += 2 + layout.disks;
+
+        let visible = app.visible_processes(processes);
+        let total = visible.len();
+        let position = if total == 0 {
+            0
+        } else {
+            app.process_list.cursor + 1
+        };
+
+        let mut title = format!(
+            " {}{}{}",
+            self.bold("PROCESSES"),
+            self.dim(&format!("  {position}/{total}")),
+            self.dim(&format!(" · {} {}", app.sort_label(), app.sort_direction()))
+        );
+        if !app.filter.is_empty() {
+            let filter = format::truncate(&app.filter, 24);
+            let cursor = if app.searching { "▏" } else { "" };
+            title.push_str(&self.dim(&format!(" · filter \"{filter}{cursor}\"")));
         }
-        if layout.networks > 0 {
-            lines += 2 + layout.networks;
+        let mut lines = vec![title];
+
+        if total == 0 {
+            lines.push(self.dim("  no matching processes"));
+            return lines;
         }
+
+        let name_w = self.process_name_width();
+        lines.push(self.dim(&process_header()));
+
+        let rows = budget.saturating_sub(2);
+        app.process_list.scroll(rows);
+        for (index, process) in visible
+            .iter()
+            .enumerate()
+            .skip(app.process_list.offset)
+            .take(rows)
+        {
+            let row = process_row(process, name_w);
+            if index == app.process_list.cursor {
+                lines.push(self.highlight(&row));
+            } else {
+                lines.push(row);
+            }
+        }
+
         lines
     }
 
-    fn header(&self, out: &mut String, snapshot: &Snapshot, hint: Option<&str>) {
+    fn disks_view(&self, snapshot: &Snapshot, app: &mut App, budget: usize) -> Vec<String> {
+        if app.detail {
+            return self.disk_detail_view(snapshot, app);
+        }
+
+        let disks = &snapshot.disks;
+        let total = disks.len();
+        let position = if total == 0 {
+            0
+        } else {
+            app.disk_list.cursor + 1
+        };
+        let mut lines = vec![format!(
+            " {}{}",
+            self.bold("DISKS"),
+            self.dim(&format!("  {position}/{total} · sorted by mount point"))
+        )];
+
+        if total == 0 {
+            lines.push(self.dim("  no disks detected"));
+            return lines;
+        }
+
+        let labels = disks
+            .iter()
+            .map(|disk| mount_label(&disk.mount_point))
+            .collect::<Vec<_>>();
+        let sizes = disks
+            .iter()
+            .map(|disk| format::bytes_pair(disk.used, disk.total))
+            .collect::<Vec<_>>();
+
+        let label_w = labels
+            .iter()
+            .map(|label| label.chars().count())
+            .max()
+            .unwrap_or(0)
+            .clamp(8, 24);
+        let size_w = sizes
+            .iter()
+            .map(|size| size.chars().count())
+            .max()
+            .unwrap_or(0);
+        let base = 2 + label_w + 2 + size_w + 2 + 4;
+        let show_bar = self.width > base + 8;
+        let bar_w = if show_bar {
+            (self.width - base - 3).clamp(6, 12)
+        } else {
+            0
+        };
+
+        let header = if show_bar {
+            format!(
+                "  {:<label_w$}  {:>size_w$}  {} USE",
+                "MOUNT",
+                "USED / TOTAL",
+                " ".repeat(bar_w),
+                label_w = label_w,
+                size_w = size_w
+            )
+        } else {
+            format!(
+                "  {:<label_w$}  {:>size_w$}   USE",
+                "MOUNT",
+                "USED / TOTAL",
+                label_w = label_w,
+                size_w = size_w
+            )
+        };
+        lines.push(self.dim(&header));
+
+        let rows = budget.saturating_sub(2);
+        app.disk_list.scroll(rows);
+        for (index, disk) in disks
+            .iter()
+            .enumerate()
+            .skip(app.disk_list.offset)
+            .take(rows)
+        {
+            let label = format::truncate(&labels[index], label_w);
+            let label = format!("{label:<label_w$}");
+            let size = format!("{:>size_w$}", sizes[index]);
+            let value = ratio(disk.percent);
+            let percent = format!("{:>4}", format!("{:.0}%", disk.percent));
+
+            let row = |bar: &str| {
+                if show_bar {
+                    format!("  {label}  {size}  {bar} {percent}")
+                } else {
+                    format!("  {label}  {size}  {percent}")
+                }
+            };
+
+            if index == app.disk_list.cursor {
+                let bar = bar_chars(value, bar_w);
+                lines.push(self.highlight(&row(&bar)));
+            } else {
+                let bar = self.bar(value, bar_w, self.severity(value));
+                lines.push(row(&bar));
+            }
+        }
+
+        lines
+    }
+
+    fn network_view(&self, snapshot: &Snapshot, app: &mut App, budget: usize) -> Vec<String> {
+        if app.detail {
+            return self.network_detail_view(snapshot, app);
+        }
+
+        let networks = collect::tab_networks(snapshot);
+        let total = networks.len();
+        let position = if total == 0 {
+            0
+        } else {
+            app.network_list.cursor + 1
+        };
+        let mut lines = vec![format!(
+            " {}{}",
+            self.bold("NETWORK"),
+            self.dim(&format!("  {position}/{total} · sorted by name"))
+        )];
+
+        if total == 0 {
+            lines.push(self.dim("  no interfaces detected"));
+            return lines;
+        }
+
+        let name_w = networks
+            .iter()
+            .map(|network| network.name.chars().count())
+            .max()
+            .unwrap_or(0)
+            .clamp(6, 12);
+        let rate_w = networks
+            .iter()
+            .map(|network| {
+                format::rate(network.rx_per_sec)
+                    .chars()
+                    .count()
+                    .max(format::rate(network.tx_per_sec).chars().count())
+            })
+            .max()
+            .unwrap_or(8)
+            .max(8);
+
+        let with_address = self.width >= 10 + name_w + 2 * rate_w + 10;
+        let address_w = if with_address {
+            (self.width - (10 + name_w + 2 * rate_w)).clamp(10, 30)
+        } else {
+            0
+        };
+
+        let header = if with_address {
+            format!(
+                "  {:<name_w$}  {:<address_w$}  {:>rate_w$}  {:>rate_w$}",
+                "IFACE",
+                "ADDRESS",
+                "DOWN",
+                "UP",
+                name_w = name_w,
+                address_w = address_w,
+                rate_w = rate_w
+            )
+        } else {
+            format!(
+                "  {:<name_w$}  {:>rate_w$}  {:>rate_w$}",
+                "IFACE",
+                "DOWN",
+                "UP",
+                name_w = name_w,
+                rate_w = rate_w
+            )
+        };
+        lines.push(self.dim(&header));
+
+        let rows = budget.saturating_sub(2);
+        app.network_list.scroll(rows);
+        for (index, network) in networks
+            .iter()
+            .enumerate()
+            .skip(app.network_list.offset)
+            .take(rows)
+        {
+            let name = format!("{:<name_w$}", format::truncate(&network.name, name_w));
+            let down = format!("{:>rate_w$}", format::rate(network.rx_per_sec));
+            let up = format!("{:>rate_w$}", format::rate(network.tx_per_sec));
+            let address = network
+                .addresses
+                .iter()
+                .find(|address| !address.contains(':'))
+                .or_else(|| network.addresses.first())
+                .cloned()
+                .unwrap_or_else(|| "-".to_string());
+            let address = format!(
+                "{:<address_w$}",
+                format::truncate(&address, address_w.max(1))
+            );
+
+            let row = if with_address {
+                format!("  {name}  {address}  {down}  {up}")
+            } else {
+                format!("  {name}  {down}  {up}")
+            };
+
+            if index == app.network_list.cursor {
+                lines.push(self.highlight(&row));
+            } else {
+                lines.push(row);
+            }
+        }
+
+        lines
+    }
+
+    fn process_detail_view(&self, app: &App) -> Vec<String> {
+        let Some(detail) = &app.process_detail else {
+            return vec![self.dim("  process no longer exists")];
+        };
+
+        let title = format!(" PROCESS · {} · {}", detail.pid, detail.name);
+        let mut lines = vec![
+            self.bold(&format::truncate(&title, self.width)),
+            String::new(),
+        ];
+
+        let mut fields = vec![
+            ("Status", detail.status.clone()),
+            ("CPU", format!("{:.1}%", detail.cpu_percent)),
+            ("Memory", format::bytes(detail.memory)),
+            ("Virtual", format::bytes(detail.virtual_memory)),
+            (
+                "Parent",
+                detail
+                    .parent
+                    .map(|parent| parent.to_string())
+                    .unwrap_or_else(|| "-".to_string()),
+            ),
+            ("Run time", format::duration(detail.run_time_secs)),
+            ("Disk read", format::bytes(detail.disk_read_bytes)),
+            ("Disk write", format::bytes(detail.disk_written_bytes)),
+            (
+                "Executable",
+                detail.exe.clone().unwrap_or_else(|| "-".to_string()),
+            ),
+            ("Command", detail.command.clone()),
+        ];
+        fields.retain(|(_, value)| !value.is_empty());
+        self.push_fields(&mut lines, &fields);
+        lines
+    }
+
+    fn disk_detail_view(&self, snapshot: &Snapshot, app: &App) -> Vec<String> {
+        let Some(disk) = app.selected_disk.as_deref().and_then(|mount| {
+            snapshot
+                .disks
+                .iter()
+                .find(|disk| disk.mount_point.as_str() == mount)
+        }) else {
+            return vec![self.dim("  disk no longer available")];
+        };
+
+        let title = format!(" DISK · {}", disk.mount_point);
+        let mut lines = vec![
+            self.bold(&format::truncate(&title, self.width)),
+            String::new(),
+        ];
+
+        let flags = disk_flags(disk);
+        let fields = vec![
+            ("Device", disk.name.clone()),
+            ("Filesystem", disk.file_system.clone()),
+            ("Kind", disk.kind.clone()),
+            ("Flags", flags),
+            ("Total", format::bytes(disk.total)),
+            ("Used", format::bytes(disk.used)),
+            ("Available", format::bytes(disk.available)),
+            ("Read total", format::bytes(disk.read_total)),
+            ("Write total", format::bytes(disk.written_total)),
+        ];
+        self.push_fields(&mut lines, &fields);
+
+        let value = ratio(disk.percent);
+        let bar_w = self.width.saturating_sub(30).clamp(6, 24);
+        let label = self.dim(&format!("{:<label_w$}", "Usage", label_w = FIELD_LABEL_W));
+        let percent = format!("{:.0}%", disk.percent);
+        lines.push(format!(
+            "  {label}  {} {percent}",
+            self.bar(value, bar_w, self.severity(value))
+        ));
+        lines
+    }
+
+    fn network_detail_view(&self, snapshot: &Snapshot, app: &App) -> Vec<String> {
+        let Some(network) = app.selected_network.as_deref().and_then(|name| {
+            snapshot
+                .networks
+                .iter()
+                .find(|network| network.name == name)
+        }) else {
+            return vec![self.dim("  interface no longer available")];
+        };
+
+        let title = format!(" INTERFACE · {}", network.name);
+        let mut lines = vec![
+            self.bold(&format::truncate(&title, self.width)),
+            String::new(),
+        ];
+
+        let addresses = if network.addresses.is_empty() {
+            "-".to_string()
+        } else {
+            network.addresses.join(", ")
+        };
+        let fields = vec![
+            ("MAC address", network.mac.clone()),
+            ("MTU", network.mtu.to_string()),
+            ("Addresses", addresses),
+            ("Down rate", format::rate(network.rx_per_sec)),
+            ("Up rate", format::rate(network.tx_per_sec)),
+            ("Down total", format::bytes(network.rx_total)),
+            ("Up total", format::bytes(network.tx_total)),
+            ("Packets down", format::count(network.packets_rx)),
+            ("Packets up", format::count(network.packets_tx)),
+            ("Errors down", format::count(network.errors_rx)),
+            ("Errors up", format::count(network.errors_tx)),
+        ];
+        self.push_fields(&mut lines, &fields);
+        lines
+    }
+
+    fn push_fields(&self, lines: &mut Vec<String>, fields: &[(&str, String)]) {
+        for (label, value) in fields {
+            lines.extend(self.field_lines(label, value));
+        }
+    }
+
+    fn field_lines(&self, label: &str, value: &str) -> Vec<String> {
+        let label_w = FIELD_LABEL_W;
+        let value_w = self.width.saturating_sub(2 + label_w + 2).max(8);
+        let label = format!("{label:<label_w$}");
+        let chunks = wrap_text(value, value_w);
+
+        if chunks.is_empty() {
+            return vec![format!("  {}  -", self.dim(&label))];
+        }
+
+        chunks
+            .into_iter()
+            .enumerate()
+            .map(|(index, chunk)| {
+                if index == 0 {
+                    format!("  {}  {chunk}", self.dim(&label))
+                } else {
+                    format!("  {}  {chunk}", " ".repeat(label_w))
+                }
+            })
+            .collect()
+    }
+
+    fn title(&self, snapshot: &Snapshot, hint: Option<&str>) -> String {
         let hint = hint.unwrap_or("");
         let hint_w = hint.chars().count();
         let reserved = if hint_w > 0 { hint_w + 2 } else { 0 };
@@ -162,21 +582,24 @@ impl Renderer {
             self.width.saturating_sub(12 + reserved).max(6),
         );
 
-        out.push(' ');
-        out.push_str(&self.paint(CYAN, "rmonitor"));
-        out.push_str(&self.dim(" · "));
-        out.push_str(&self.bold(&host));
+        let mut line = String::new();
+        line.push(' ');
+        line.push_str(&self.paint(CYAN, "rmonitor"));
+        line.push_str(&self.dim(" · "));
+        line.push_str(&self.bold(&host));
 
         if !hint.is_empty() {
             let left_w = 12 + host.chars().count();
             let pad = self.width.saturating_sub(left_w + hint_w);
             if pad >= 1 {
-                out.push_str(&" ".repeat(pad));
-                out.push_str(&self.dim(hint));
+                line.push_str(&" ".repeat(pad));
+                line.push_str(&self.dim(hint));
             }
         }
-        out.push('\n');
+        line
+    }
 
+    fn meta(&self, snapshot: &Snapshot) -> String {
         let mut meta = vec![
             format!("up {}", format::duration(snapshot.uptime_secs)),
             snapshot.host.os.clone(),
@@ -184,9 +607,69 @@ impl Renderer {
             cpu_summary(snapshot),
         ];
         meta.retain(|part| !part.is_empty());
-        let meta = format::truncate(&format!(" {}", meta.join(" · ")), self.width);
-        out.push_str(&self.dim(&meta));
-        out.push('\n');
+        self.dim(&format::truncate(
+            &format!(" {}", meta.join(" · ")),
+            self.width,
+        ))
+    }
+
+    fn tab_line(&self, active: Tab) -> String {
+        if self.width < TAB_MIN_WIDTH {
+            let label = format!(" [{}] ", active.label());
+            return self.paint("7;1", &label);
+        }
+
+        let mut line = String::new();
+        for tab in Tab::ALL {
+            line.push(' ');
+            if tab == active {
+                line.push_str(&self.paint("7;1", &format!("[{}]", tab.label())));
+            } else {
+                line.push_str(&self.dim(tab.label()));
+            }
+            line.push(' ');
+        }
+        line
+    }
+
+    fn footer(&self, app: &App) -> String {
+        if app.confirm_kill {
+            let pid = app.kill_pid.unwrap_or(0);
+            let self_kill = pid == std::process::id();
+            let text = if self_kill {
+                " Kill rmonitor itself? y: stop gracefully · K: force kill · n: cancel".to_string()
+            } else {
+                format!(" Kill {pid}? y: stop gracefully · K: force kill · n: cancel")
+            };
+            let color = if self_kill { RED } else { YELLOW };
+            return self.paint(color, &format::truncate(&text, self.width));
+        }
+        if let Some(notice) = &app.notice {
+            let color = if app.notice_is_error { RED } else { GREEN };
+            return self.paint(color, &format::truncate(&format!(" {notice}"), self.width));
+        }
+        if app.searching {
+            return self.dim(&format::truncate(
+                " type to filter · Enter: apply · Esc: clear",
+                self.width,
+            ));
+        }
+
+        let text = match (app.tab, app.detail) {
+            (Tab::Processes, true) => "←: back · k: kill · Tab: switch · q: quit",
+            (_, true) => "←: back · Tab: switch · q: quit",
+            (Tab::Overview, false) => "Tab: switch · s: sort · q: quit",
+            (Tab::Processes, false) if !app.filter.is_empty() => {
+                "↑↓: select · →: details · /: edit · s: sort · Esc: clear · q: quit"
+            }
+            (Tab::Processes, false) => {
+                "↑↓: select · →: details · /: search · s: sort · Tab: switch · q: quit"
+            }
+            (Tab::Disks, false) | (Tab::Network, false) => {
+                "↑↓: select · →: details · Tab: switch · q: quit"
+            }
+        };
+        self.dim(&format::truncate(&format!(" {text}"), self.width))
     }
 
     fn metrics(&self, out: &mut String, snapshot: &Snapshot) {
@@ -205,8 +688,6 @@ impl Renderer {
             ),
         ];
 
-        // Keep the values next to the bars instead of stretching them to the
-        // far edge of the terminal.
         let available = self.width.saturating_sub(10);
         let info_cap = available.saturating_sub(8).max(8);
         for info in &mut infos {
@@ -291,42 +772,68 @@ impl Renderer {
         let _ = writeln!(out, " {} {}", self.dim(&label), values);
     }
 
-    fn processes(&self, out: &mut String, snapshot: &Snapshot, rows: usize) {
-        let total = snapshot.processes.total;
-        let extra = if rows < total {
+    fn sections(
+        &self,
+        out: &mut String,
+        snapshot: &Snapshot,
+        processes: &[&ProcessInfo],
+        networks: &[&NetworkInfo],
+        layout: &Layout,
+        sort: Option<&str>,
+    ) {
+        if layout.processes > 0 {
+            self.processes(
+                out,
+                processes,
+                snapshot.processes.total,
+                layout.processes,
+                sort,
+            );
+        }
+        if layout.disks > 0 {
+            self.disks(out, snapshot, layout.disks);
+        }
+        if layout.networks > 0 {
+            self.networks(out, &networks[..layout.networks]);
+        }
+    }
+
+    fn processes(
+        &self,
+        out: &mut String,
+        processes: &[&ProcessInfo],
+        total: usize,
+        rows: usize,
+        sort: Option<&str>,
+    ) {
+        let mut extra = if rows < total {
             Some(format!("top {rows} of {total}"))
         } else {
             None
         };
+        if let Some(sort) = sort {
+            extra = Some(match extra {
+                Some(extra) => format!("{extra} · by {sort}"),
+                None => format!("by {sort}"),
+            });
+        }
         self.section(out, "PROCESSES", extra);
 
-        let fixed = 2 + PID_W + 2 + CPU_W + 2 + MEM_W + 2;
-        let name_w = self.width.saturating_sub(fixed).max(6);
+        let name_w = self.process_name_width();
+        let _ = writeln!(out, "{}", self.dim(&process_header()));
 
-        let header = format!(
-            "  {:>pid_w$}  {:>cpu_w$}  {:>mem_w$}  {}",
-            "PID",
-            "CPU%",
-            "MEM",
-            "NAME",
-            pid_w = PID_W,
-            cpu_w = CPU_W,
-            mem_w = MEM_W
-        );
-        let _ = writeln!(out, "{}", self.dim(&header));
-
-        for process in snapshot.processes.by_cpu.iter().take(rows) {
+        for process in processes.iter().take(rows) {
             let name = format::truncate(&process.name, name_w);
-            let pid = format!("{:>pid_w$}", process.pid, pid_w = PID_W);
+            let pid = format!("{:>pw$}", process.pid, pw = PID_W);
             let _ = writeln!(
                 out,
-                "  {}  {:>cpu_w$.1}  {:>mem_w$}  {}",
+                "  {}  {:>cw$.1}  {:>mw$}  {}",
                 self.dim(&pid),
                 process.cpu_percent,
                 format::bytes(process.memory),
                 name,
-                cpu_w = CPU_W,
-                mem_w = MEM_W
+                cw = CPU_W,
+                mw = MEM_W
             );
         }
     }
@@ -419,21 +926,128 @@ impl Renderer {
         out.push('\n');
     }
 
-    fn bar(&self, value: f32, width: usize, color: &str) -> String {
-        let value = value.clamp(0.0, 1.0);
-        let filled = ((value * width as f32).round() as usize).min(width);
-        let full = "█".repeat(filled);
-        let empty = "░".repeat(width - filled);
+    /// Fit sections into `height` lines. `base` counts the lines that are
+    /// always present (metrics and, for snapshots, the header).
+    fn fit(
+        &self,
+        disk_count: usize,
+        network_count: usize,
+        process_count: usize,
+        height: usize,
+        base: usize,
+    ) -> Layout {
+        let maximum = Layout {
+            disks: disk_count.min(MAX_DISKS),
+            networks: network_count.min(MAX_NETWORKS),
+            processes: process_count,
+        };
+        let mut layout = maximum;
 
-        if !self.color {
-            return format!("{full}{empty}");
+        let fits = |layout: &Layout| self.line_count(layout, base) <= height;
+
+        while !fits(&layout) && layout.networks > 1 {
+            layout.networks -= 1;
+        }
+        while !fits(&layout) && layout.disks > 1 {
+            layout.disks -= 1;
+        }
+        while !fits(&layout) && layout.processes > 3 {
+            layout.processes -= 1;
+        }
+        while !fits(&layout) && layout.networks > 0 {
+            layout.networks = 0;
+        }
+        while !fits(&layout) && layout.disks > 0 {
+            layout.disks = 0;
+        }
+        while !fits(&layout) && layout.processes > 0 {
+            layout.processes -= 1;
         }
 
-        let full = self.paint(color, &full);
+        loop {
+            let mut grew = false;
+
+            if layout.processes < maximum.processes {
+                let mut next = layout;
+                next.processes += 1;
+                if fits(&next) {
+                    layout = next;
+                    grew = true;
+                }
+            }
+            if layout.disks < maximum.disks {
+                let mut next = layout;
+                next.disks += 1;
+                if fits(&next) {
+                    layout = next;
+                    grew = true;
+                }
+            }
+            if layout.networks < maximum.networks {
+                let mut next = layout;
+                next.networks += 1;
+                if fits(&next) {
+                    layout = next;
+                    grew = true;
+                }
+            }
+
+            if !grew {
+                break;
+            }
+        }
+
+        layout
+    }
+
+    fn line_count(&self, layout: &Layout, base: usize) -> usize {
+        let mut lines = base;
+        if layout.processes > 0 {
+            // Rule + title + table header + rows.
+            lines += 3 + layout.processes;
+        }
+        if layout.disks > 0 {
+            // Rule + title + rows.
+            lines += 2 + layout.disks;
+        }
+        if layout.networks > 0 {
+            lines += 2 + layout.networks;
+        }
+        lines
+    }
+
+    fn process_name_width(&self) -> usize {
+        let fixed = 2 + PID_W + 2 + CPU_W + 2 + MEM_W + 2;
+        self.width.saturating_sub(fixed).max(6)
+    }
+
+    fn bar(&self, value: f32, width: usize, color: &str) -> String {
+        let chars = bar_chars(value, width);
+        if !self.color || width == 0 {
+            return chars;
+        }
+
+        let value = value.clamp(0.0, 1.0);
+        let filled = ((value * width as f32).round() as usize).min(width);
+        let full = self.paint(color, &"█".repeat(filled));
+        let empty = "░".repeat(width - filled);
         if empty.is_empty() {
             full
         } else {
             format!("{}{}", full, self.paint(DIM, &empty))
+        }
+    }
+
+    fn highlight(&self, plain: &str) -> String {
+        let padded = format!("{plain:<width$}", width = self.width);
+        if self.color {
+            self.paint("7;1", &padded)
+        } else {
+            let mut text = plain.to_string();
+            if !text.is_empty() {
+                text.replace_range(0..1, "▸");
+            }
+            text
         }
     }
 
@@ -472,21 +1086,77 @@ fn ratio(percent: f32) -> f32 {
     (percent / 100.0).clamp(0.0, 1.0)
 }
 
-fn is_noise_interface(name: &str) -> bool {
-    matches!(name, "lo" | "lo0") || name.starts_with("awdl") || name.starts_with("llw")
+fn bar_chars(value: f32, width: usize) -> String {
+    let value = value.clamp(0.0, 1.0);
+    let filled = ((value * width as f32).round() as usize).min(width);
+    format!("{}{}", "█".repeat(filled), "░".repeat(width - filled))
 }
 
-fn visible_networks(snapshot: &Snapshot) -> Vec<&NetworkInfo> {
-    snapshot
-        .networks
-        .iter()
-        .filter(|network| !is_noise_interface(&network.name))
-        // Hide interfaces that are idle and have barely moved any traffic.
-        .filter(|network| {
-            network.rx_per_sec + network.tx_per_sec >= 1.0
-                || network.rx_total + network.tx_total >= 1024 * 1024
-        })
-        .collect()
+fn process_header() -> String {
+    format!(
+        "  {:>pw$}  {:>cw$}  {:>mw$}  NAME",
+        "PID",
+        "CPU%",
+        "MEM",
+        pw = PID_W,
+        cw = CPU_W,
+        mw = MEM_W
+    )
+}
+
+fn process_row(process: &ProcessInfo, name_w: usize) -> String {
+    format!(
+        "  {:>pw$}  {:>cw$.1}  {:>mw$}  {}",
+        process.pid,
+        process.cpu_percent,
+        format::bytes(process.memory),
+        format::truncate(&process.name, name_w),
+        pw = PID_W,
+        cw = CPU_W,
+        mw = MEM_W
+    )
+}
+
+fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return Vec::new();
+    }
+
+    let mut lines = Vec::new();
+    let mut current = String::new();
+
+    for word in text.split_whitespace() {
+        let word_w = word.chars().count();
+        if !current.is_empty() && current.chars().count() + 1 + word_w <= width {
+            current.push(' ');
+            current.push_str(word);
+            continue;
+        }
+        if !current.is_empty() {
+            lines.push(std::mem::take(&mut current));
+        }
+        if word_w <= width {
+            current.push_str(word);
+            continue;
+        }
+
+        // Long words (usually paths) break after a path separator when possible.
+        let mut rest = word.chars().collect::<Vec<_>>();
+        while rest.len() > width {
+            let split = rest[..width]
+                .iter()
+                .rposition(|ch| *ch == '/' || *ch == '-')
+                .map(|index| index + 1)
+                .unwrap_or(width);
+            lines.push(rest.drain(..split).collect());
+        }
+        current = rest.into_iter().collect();
+    }
+
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    lines
 }
 
 /// Use the volume name for external mounts, e.g. `/Volumes/Backup` → `Backup`.
@@ -494,6 +1164,21 @@ fn mount_label(mount_point: &str) -> String {
     match mount_point.strip_prefix("/Volumes/") {
         Some(name) if !name.is_empty() => name.to_string(),
         _ => mount_point.to_string(),
+    }
+}
+
+fn disk_flags(disk: &DiskInfo) -> String {
+    let mut flags = Vec::new();
+    if disk.removable {
+        flags.push("removable");
+    }
+    if disk.read_only {
+        flags.push("read-only");
+    }
+    if flags.is_empty() {
+        "-".to_string()
+    } else {
+        flags.join(", ")
     }
 }
 
@@ -554,42 +1239,73 @@ mod tests {
                     name: "disk0".to_string(),
                     file_system: "apfs".to_string(),
                     mount_point: "/".to_string(),
+                    kind: "SSD".to_string(),
+                    removable: false,
+                    read_only: false,
                     total: 500 * GIB,
                     used: 250 * GIB,
                     available: 250 * GIB,
+                    read_total: 12 * GIB,
+                    written_total: 4 * GIB,
                     percent: 50.0,
                 },
                 DiskInfo {
                     name: "backup".to_string(),
                     file_system: "apfs".to_string(),
                     mount_point: "/Volumes/Backup".to_string(),
+                    kind: "HDD".to_string(),
+                    removable: true,
+                    read_only: false,
                     total: 100 * GIB,
                     used: 90 * GIB,
                     available: 10 * GIB,
+                    read_total: 0,
+                    written_total: 0,
                     percent: 90.0,
                 },
             ],
             networks: vec![
                 NetworkInfo {
                     name: "en0".to_string(),
+                    mac: "aa:bb:cc:dd:ee:ff".to_string(),
+                    mtu: 1500,
+                    addresses: vec!["192.168.1.5/24".to_string()],
                     rx_total: 1_000_000,
                     tx_total: 200_000,
                     rx_per_sec: 1024.0,
                     tx_per_sec: 512.0,
+                    packets_rx: 12_345,
+                    packets_tx: 6_789,
+                    errors_rx: 0,
+                    errors_tx: 0,
                 },
                 NetworkInfo {
                     name: "lo0".to_string(),
+                    mac: "-".to_string(),
+                    mtu: 16384,
+                    addresses: vec![],
                     rx_total: 99_000_000,
                     tx_total: 99_000_000,
                     rx_per_sec: 4000.0,
                     tx_per_sec: 4000.0,
+                    packets_rx: 1,
+                    packets_tx: 1,
+                    errors_rx: 0,
+                    errors_tx: 0,
                 },
                 NetworkInfo {
                     name: "utun9".to_string(),
+                    mac: "-".to_string(),
+                    mtu: 0,
+                    addresses: vec![],
                     rx_total: 0,
                     tx_total: 0,
                     rx_per_sec: 0.0,
                     tx_per_sec: 0.0,
+                    packets_rx: 0,
+                    packets_tx: 0,
+                    errors_rx: 0,
+                    errors_tx: 0,
                 },
             ],
             processes: ProcessSummary {
@@ -600,6 +1316,8 @@ mod tests {
                         name: format!("process-{index}"),
                         cpu_percent: 87.5 - index as f32 * 10.0,
                         memory: (300 - index as u64) * MIB,
+                        disk_read: index as u64 * 10 * MIB,
+                        disk_written: index as u64 * 4 * MIB,
                     })
                     .collect(),
                 by_memory: Vec::new(),
@@ -607,8 +1325,39 @@ mod tests {
         }
     }
 
+    fn process_list() -> Vec<ProcessInfo> {
+        sample().processes.by_cpu
+    }
+
+    fn detail() -> ProcessDetail {
+        ProcessDetail {
+            pid: 4242,
+            name: "process-0".to_string(),
+            status: "Sleeping".to_string(),
+            cpu_percent: 87.5,
+            memory: 300 * MIB,
+            virtual_memory: 2 * GIB,
+            parent: Some(1),
+            run_time_secs: 3_725,
+            exe: Some("/usr/local/bin/process-0".to_string()),
+            command: "/usr/local/bin/process-0 --serve --port 8080".to_string(),
+            disk_read_bytes: 10 * MIB,
+            disk_written_bytes: 2 * MIB,
+        }
+    }
+
     fn render(color: bool, width: usize, height: usize) -> String {
         Renderer::new(color, width, height).render(&sample(), None)
+    }
+
+    fn render_tab(tab: Tab, height: usize) -> String {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.set_tab(tab);
+        app.sync(&snapshot, &processes);
+        Renderer::new(false, 80, height)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s")
     }
 
     #[test]
@@ -669,7 +1418,6 @@ mod tests {
             .lines()
             .find(|line| line.trim_start().starts_with("CPU") && line.contains('%'))
             .unwrap();
-        // With a capped bar the value ends well before the terminal edge.
         assert!(cpu.chars().count() <= 60, "cpu line too wide: {cpu:?}");
     }
 
@@ -715,5 +1463,209 @@ mod tests {
         let output = Renderer::new(false, 80, usize::MAX).render(&snapshot, None);
         assert!(output.contains('…'));
         assert!(output.lines().all(|line| line.chars().count() <= 79));
+    }
+
+    #[test]
+    fn interactive_shows_tab_bar_and_selection() {
+        let output = render_tab(Tab::Processes, 24);
+        assert!(output.contains("[Processes]"));
+        assert!(output.contains("→: details"));
+        assert!(output.contains('▸'));
+        assert!(output.contains("1/6"));
+    }
+
+    #[test]
+    fn interactive_tabs_fit_height() {
+        for tab in Tab::ALL {
+            for height in [10, 12, 16, 20, 24, 30, 40] {
+                let output = render_tab(tab, height);
+                let lines = output.trim_end_matches('\n').lines().count();
+                assert!(
+                    lines <= height,
+                    "tab {tab:?} height {height}: rendered {lines} lines\n{output}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn process_detail_shows_fields() {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &processes);
+        assert!(app.open_detail());
+        app.process_detail = Some(detail());
+
+        let output = Renderer::new(false, 80, 24)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+        assert!(output.contains("PROCESS · 4242"));
+        assert!(output.contains("Status"));
+        assert!(output.contains("Sleeping"));
+        assert!(output.contains("Executable"));
+        assert!(output.contains("Command"));
+        assert!(output.contains("←: back"));
+        assert!(output.trim_end().lines().count() <= 24);
+    }
+
+    #[test]
+    fn disk_detail_shows_fields() {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.set_tab(Tab::Disks);
+        app.sync(&snapshot, &processes);
+        assert!(app.open_detail());
+
+        let output = Renderer::new(false, 80, 24)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+        assert!(output.contains("DISK · /"));
+        assert!(output.contains("Filesystem"));
+        assert!(output.contains("Kind"));
+        assert!(output.contains("Usage"));
+    }
+
+    #[test]
+    fn network_detail_shows_fields() {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.set_tab(Tab::Network);
+        app.sync(&snapshot, &processes);
+        assert!(app.open_detail());
+
+        let output = Renderer::new(false, 80, 24)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+        assert!(output.contains("INTERFACE · en0"));
+        assert!(output.contains("MAC address"));
+        assert!(output.contains("Packets down"));
+        assert!(output.contains("12,345"));
+    }
+
+    #[test]
+    fn network_tab_skips_loopback() {
+        let output = render_tab(Tab::Network, 24);
+        assert!(output.contains("en0"));
+        assert!(output.contains("utun9"));
+        assert!(!output.contains("lo0"));
+    }
+
+    #[test]
+    fn wraps_long_words_at_separators() {
+        let path = "/Applications/Firefox.app/Contents/MacOS/Firefox";
+        let lines = wrap_text(path, 20);
+        assert!(lines.iter().all(|line| line.chars().count() <= 20));
+        assert_eq!(lines.join(""), path);
+    }
+
+    #[test]
+    fn process_tab_shows_sort_and_filter() {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &processes);
+        app.start_search();
+        app.push_search('1', &processes);
+        app.apply_search();
+
+        let output = Renderer::new(false, 90, 24)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+        assert!(output.contains("CPU ↓"));
+        assert!(output.contains("filter \"1\""));
+        assert!(output.contains("1/1"));
+    }
+
+    #[test]
+    fn searching_shows_hints_and_empty_state() {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &processes);
+        app.start_search();
+        for ch in "zzz".chars() {
+            app.push_search(ch, &processes);
+        }
+
+        let output = Renderer::new(false, 90, 24)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+        assert!(output.contains("type to filter"));
+        assert!(output.contains("no matching processes"));
+        assert!(output.contains("filter \"zzz▏\""));
+    }
+
+    #[test]
+    fn overview_uses_selected_sort() {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.sort = crate::app::SortKey::Memory;
+        app.descending = true;
+        app.sync(&snapshot, &processes);
+
+        let output = Renderer::new(false, 90, 30)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+        assert!(output.contains("by memory ↓"));
+    }
+
+    #[test]
+    fn kill_confirmation_is_shown_in_footer() {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &processes);
+        assert!(app.open_detail());
+        app.process_detail = Some(detail());
+        assert!(app.request_kill());
+
+        let output = Renderer::new(false, 90, 24)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+        assert!(output.contains("Kill 4242?"));
+        assert!(output.contains("force kill"));
+        assert!(output.contains("n: cancel"));
+    }
+
+    #[test]
+    fn kill_notice_is_shown_in_footer() {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &processes);
+        app.notice = Some("asked 4242 to stop".to_string());
+
+        let output = Renderer::new(false, 90, 24)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+        assert!(output.contains("asked 4242 to stop"));
+    }
+
+    #[test]
+    fn selected_process_row_scrolls_into_view() {
+        let snapshot = sample();
+        let mut processes = process_list();
+        for index in 0..40 {
+            processes.push(ProcessInfo {
+                pid: 10_000 + index,
+                name: format!("extra-{index}"),
+                cpu_percent: 1.0,
+                memory: MIB,
+                disk_read: 0,
+                disk_written: 0,
+            });
+        }
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &processes);
+        for _ in 0..30 {
+            app.move_selection(1, &snapshot, &processes);
+        }
+
+        let output = Renderer::new(false, 80, 16)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+        assert!(output.contains("31/46"));
+        assert!(output.contains("▸"));
     }
 }
