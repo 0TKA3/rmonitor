@@ -71,6 +71,7 @@ Options:
   -s, --snapshot             Print a single snapshot and exit instead of watching
       --json                 Print one snapshot as JSON (implies --snapshot)
       --no-color             Disable ANSI colors
+      --ascii                Use plain ASCII instead of Unicode symbols
   -h, --help
   -V, --version
 ```
@@ -109,6 +110,9 @@ The layout fits the terminal, so a frame never scrolls.
 | `k` | Kill the selected process (Processes tab, from the list or its detail screen) |
 | `y` / `K` / `n` | Confirm graceful stop / force kill / cancel the kill |
 | `r` | Refresh immediately |
+| `t` | Toggle the process tree (Processes tab) |
+| `u` | Show only your own processes (Processes tab) |
+| `?` | Show or hide the list of all keys |
 | `q` / `Ctrl-C` | Quit |
 
 The Overview tab is the compact dashboard. The other tabs show the full,
@@ -177,8 +181,8 @@ logging. Use `--snapshot` if you want just one frame instead of a stream.
   ],
   "processes": {
     "total": 649,
-    "by_cpu": [{ "pid": 85629, "name": "plugin-container", "cpu_percent": 41.9, "memory": 846200832, "disk_read": 12582912, "disk_written": 3145728 }],
-    "by_memory": [{ "pid": 769, "name": "Endpoint_Security_VPN", "cpu_percent": 6.8, "memory": 116391936, "disk_read": 0, "disk_written": 0 }]
+    "by_cpu": [{ "pid": 85629, "name": "plugin-container", "cpu_percent": 41.9, "memory": 846200832, "disk_read": 12582912, "disk_written": 3145728, "disk_read_per_sec": 0.0, "disk_written_per_sec": 4096.0, "parent": 1, "user": "alfa" }],
+    "by_memory": [{ "pid": 769, "name": "Endpoint_Security_VPN", "cpu_percent": 6.8, "memory": 116391936, "disk_read": 0, "disk_written": 0, "disk_read_per_sec": 0.0, "disk_written_per_sec": 0.0, "parent": 1, "user": "root" }]
   }
 }
 ```
@@ -203,7 +207,9 @@ using several cores can exceed 100.
 - **Processes** — the Overview shows the top N by the selected sort key; the
   Processes tab keeps the full list with live search, sorting and selection.
   JSON contains the top N by CPU and by memory, including disk I/O totals.
-  Detail screens are available on the Processes, Disks and Network tabs.
+  Detail screens are available on the Processes, Disks and Network tabs. The
+  Processes tab also shows per-process disk read and write rates (`READ/s`,
+  `WRITE/s`), which are sorted by rate.
 
 ## How it works
 
