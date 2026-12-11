@@ -15,6 +15,8 @@ const CPU_W: usize = 7;
 const MEM_W: usize = 9;
 const RATE_W: usize = 10;
 const TAB_MIN_WIDTH: usize = 46;
+const SPARK_W: usize = 10;
+const SPARK_LEVELS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 const CYAN: &str = "36";
 const GREEN: &str = "32";
@@ -76,7 +78,7 @@ impl Renderer {
         out.push('\n');
         out.push_str(&self.rule());
         out.push('\n');
-        self.metrics(&mut out, snapshot);
+        self.metrics(&mut out, snapshot, &[], &[]);
         self.sections(&mut out, snapshot, &processes, &networks, &layout, None);
 
         if self.ascii { to_ascii(&out) } else { out }
@@ -168,7 +170,7 @@ impl Renderer {
         let sort_label = format!("{} {}", app.sort_label(), app.sort_direction());
 
         let mut body = String::new();
-        self.metrics(&mut body, snapshot);
+        self.metrics(&mut body, snapshot, &app.cpu_history, &app.memory_history);
         self.sections(
             &mut body,
             snapshot,
@@ -756,14 +758,23 @@ impl Renderer {
         self.dim(&format::truncate(&format!(" {text}"), self.width))
     }
 
-    fn metrics(&self, out: &mut String, snapshot: &Snapshot) {
+    fn metrics(
+        &self,
+        out: &mut String,
+        snapshot: &Snapshot,
+        cpu_history: &[f32],
+        memory_history: &[f32],
+    ) {
         let mut infos = [
-            format!("{:.1}%", snapshot.cpu.usage_percent),
-            format!(
-                "{} / {} · {:.0}%",
-                format::bytes(snapshot.memory.used),
-                format::bytes(snapshot.memory.total),
-                snapshot.memory.percent
+            with_spark(format!("{:.1}%", snapshot.cpu.usage_percent), cpu_history),
+            with_spark(
+                format!(
+                    "{} / {} · {:.0}%",
+                    format::bytes(snapshot.memory.used),
+                    format::bytes(snapshot.memory.total),
+                    snapshot.memory.percent
+                ),
+                memory_history,
             ),
             format!(
                 "{} / {}",
@@ -1212,6 +1223,13 @@ fn to_ascii(text: &str) -> String {
             '↑' => '^',
             '↓' => 'v',
             '·' | '▏' => '|',
+            '▁' => '_',
+            '▂' => '.',
+            '▃' => '-',
+            '▄' => '=',
+            '▅' => '+',
+            '▆' => '*',
+            '▇' => '%',
             '…' => '~',
             _ => ch,
         })
@@ -1220,6 +1238,19 @@ fn to_ascii(text: &str) -> String {
 
 fn ratio(percent: f32) -> f32 {
     (percent / 100.0).clamp(0.0, 1.0)
+}
+
+/// Append the last few samples as a sparkline; empty history adds nothing.
+fn with_spark(text: String, history: &[f32]) -> String {
+    let recent = &history[history.len().saturating_sub(SPARK_W)..];
+    if recent.is_empty() {
+        return text;
+    }
+    let spark = recent
+        .iter()
+        .map(|value| SPARK_LEVELS[(ratio(*value) * 7.0).round() as usize])
+        .collect::<String>();
+    format!("{text} {spark}")
 }
 
 fn bar_chars(value: f32, width: usize) -> String {
@@ -1589,6 +1620,29 @@ mod tests {
             .find(|line| line.trim_start().starts_with("CPU") && line.contains('%'))
             .unwrap();
         assert!(cpu.chars().count() <= 60, "cpu line too wide: {cpu:?}");
+    }
+
+    #[test]
+    fn overview_shows_recent_history_as_sparklines() {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.sync(&snapshot, &processes);
+        app.cpu_history = vec![0.0, 50.0, 100.0];
+
+        let output = Renderer::new(false, 80, 40)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+        assert!(output.contains("▁▅█"), "{output}");
+    }
+
+    #[test]
+    fn sparkline_is_skipped_without_history() {
+        assert_eq!(with_spark("x".to_string(), &[]), "x");
+        assert_eq!(with_spark("x".to_string(), &[0.0, 100.0]), "x ▁█");
+        assert_eq!(
+            to_ascii(&with_spark("x".to_string(), &[0.0, 100.0])),
+            "x _#"
+        );
     }
 
     #[test]

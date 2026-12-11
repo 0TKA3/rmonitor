@@ -77,6 +77,7 @@ pub fn run(interval: Duration, top: usize, color: bool, ascii: bool) -> Result<(
     let mut processes = collector.processes().to_vec();
     let mut app = App::new();
     app.current_user = collector.current_user();
+    app.record(&snapshot);
     app.sync(&snapshot, &processes);
     let hint = format!("every {}", format::interval(interval));
     let mut next_refresh = Instant::now() + interval;
@@ -162,6 +163,7 @@ pub fn run(interval: Duration, top: usize, color: bool, ascii: bool) -> Result<(
                 collector.snapshot()
             };
             processes = collector.processes().to_vec();
+            app.record(&snapshot);
             app.sync(&snapshot, &processes);
             app.refreshes += 1;
             update_detail(&mut app, &collector);

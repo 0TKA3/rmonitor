@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use crate::collect::{DiskInfo, NetworkInfo, ProcessDetail, ProcessInfo, Snapshot, tab_networks};
 
 const NOTICE_TTL: Duration = Duration::from_secs(4);
+const HISTORY_LEN: usize = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -160,6 +161,9 @@ pub struct App {
     pub notice: Option<String>,
     pub notice_is_error: bool,
     notice_until: Option<Instant>,
+    /// Recent CPU and memory percentages, oldest first, for the overview sparklines.
+    pub cpu_history: Vec<f32>,
+    pub memory_history: Vec<f32>,
 }
 
 impl Default for App {
@@ -191,6 +195,8 @@ impl Default for App {
             notice: None,
             notice_is_error: false,
             notice_until: None,
+            cpu_history: Vec::new(),
+            memory_history: Vec::new(),
         }
     }
 }
@@ -517,6 +523,11 @@ impl App {
         self.notice_until = Some(Instant::now() + NOTICE_TTL);
     }
 
+    pub fn record(&mut self, snapshot: &Snapshot) {
+        push_capped(&mut self.cpu_history, snapshot.cpu.usage_percent);
+        push_capped(&mut self.memory_history, snapshot.memory.percent);
+    }
+
     /// Hide the notice once its time is up; key presses do not clear it.
     pub fn expire_notice(&mut self, now: Instant) {
         if self.notice_until.is_some_and(|until| now >= until) {
@@ -531,6 +542,13 @@ impl App {
     pub fn toggle_pause(&mut self) {
         self.paused = !self.paused;
     }
+}
+
+fn push_capped(history: &mut Vec<f32>, value: f32) {
+    if history.len() == HISTORY_LEN {
+        history.remove(0);
+    }
+    history.push(value);
 }
 
 /// Arrange sorted processes as a tree. Children follow their parent and keep
@@ -1091,6 +1109,17 @@ mod tests {
         assert!(!app.confirm_kill);
         assert_eq!(app.notice.as_deref(), Some("asked 10 to stop"));
         assert!(!app.notice_is_error);
+    }
+
+    #[test]
+    fn history_keeps_only_recent_samples() {
+        let snapshot = snapshot();
+        let mut app = App::new();
+        for _ in 0..HISTORY_LEN + 5 {
+            app.record(&snapshot);
+        }
+        assert_eq!(app.cpu_history.len(), HISTORY_LEN);
+        assert_eq!(app.memory_history.len(), HISTORY_LEN);
     }
 
     #[test]
