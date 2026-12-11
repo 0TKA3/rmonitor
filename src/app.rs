@@ -1,6 +1,9 @@
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use crate::collect::{DiskInfo, NetworkInfo, ProcessDetail, ProcessInfo, Snapshot, tab_networks};
+
+const NOTICE_TTL: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -155,6 +158,7 @@ pub struct App {
     pub paused: bool,
     pub notice: Option<String>,
     pub notice_is_error: bool,
+    notice_until: Option<Instant>,
 }
 
 impl Default for App {
@@ -184,6 +188,7 @@ impl Default for App {
             paused: false,
             notice: None,
             notice_is_error: false,
+            notice_until: None,
         }
     }
 }
@@ -255,8 +260,7 @@ impl App {
             && self.selected_process != Some(pid)
         {
             self.close_detail();
-            self.notice = Some(format!("process {pid} exited"));
-            self.notice_is_error = false;
+            self.set_notice(format!("process {pid} exited"), false);
         }
     }
 
@@ -496,19 +500,25 @@ impl App {
 
         match result {
             Ok(message) => {
-                self.notice = Some(message);
-                self.notice_is_error = false;
+                self.set_notice(message, false);
                 self.close_detail();
             }
-            Err(message) => {
-                self.notice = Some(message);
-                self.notice_is_error = true;
-            }
+            Err(message) => self.set_notice(message, true),
         }
     }
 
-    pub fn clear_notice(&mut self) {
-        self.notice = None;
+    fn set_notice(&mut self, text: String, is_error: bool) {
+        self.notice = Some(text);
+        self.notice_is_error = is_error;
+        self.notice_until = Some(Instant::now() + NOTICE_TTL);
+    }
+
+    /// Hide the notice once its time is up; key presses do not clear it.
+    pub fn expire_notice(&mut self, now: Instant) {
+        if self.notice_until.is_some_and(|until| now >= until) {
+            self.notice = None;
+            self.notice_until = None;
+        }
     }
 
     /// Stop or resume automatic refreshes. Navigation, sorting and search keep
@@ -1058,6 +1068,18 @@ mod tests {
         assert!(!app.confirm_kill);
         assert_eq!(app.notice.as_deref(), Some("asked 10 to stop"));
         assert!(!app.notice_is_error);
+    }
+
+    #[test]
+    fn notices_expire_after_a_few_seconds() {
+        let mut app = App::new();
+        app.set_notice("asked 10 to stop".to_string(), false);
+
+        app.expire_notice(Instant::now());
+        assert_eq!(app.notice.as_deref(), Some("asked 10 to stop"));
+
+        app.expire_notice(Instant::now() + Duration::from_secs(10));
+        assert!(app.notice.is_none());
     }
 
     #[test]

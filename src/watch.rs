@@ -82,6 +82,7 @@ pub fn run(interval: Duration, top: usize, color: bool, ascii: bool) -> Result<(
     let mut next_refresh = Instant::now() + interval;
 
     loop {
+        app.expire_notice(Instant::now());
         let (width, height) = terminal_size();
         let renderer = Renderer::new(color, width, height).ascii(ascii);
         let frame = renderer.render_interactive(&snapshot, &processes, &mut app, &hint);
@@ -245,8 +246,6 @@ fn handle_key(
             _ => KeyAction::Ignored,
         };
     }
-
-    app.clear_notice();
 
     match key.code {
         Char('p') | Char('P') => {
