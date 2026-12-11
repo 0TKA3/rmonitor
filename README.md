@@ -21,17 +21,43 @@ search, sorting and process control, or as JSON for scripts and dashboards.
  ↑↓: select · →: details · /: search · s: sort · Tab: switch · q: quit
 ```
 
-## Build and run
+## Install
+
+`rmonitor`, `rmon`, and `rmoni` are three names for the same tool. Installing
+the package creates all three binaries in Cargo's bin directory (`~/.cargo/bin`
+by default):
+
+```sh
+cargo install --path .
+```
+
+Make sure `~/.cargo/bin` is on your `PATH` (rustup adds it automatically), then:
+
+```sh
+rmonitor --version
+rmon --snapshot
+rmoni --json | jq .cpu
+```
+
+To update an existing installation after changing the code:
+
+```sh
+cargo install --path . --force
+```
+
+To install only one of the names:
+
+```sh
+cargo install --path . --bin rmonitor
+```
+
+### Run without installing
 
 ```sh
 cargo build --release
 ./target/release/rmonitor
-```
-
-Or install it into `~/.cargo/bin`:
-
-```sh
-cargo install --path .
+./target/release/rmon --snapshot
+./target/release/rmoni --json
 ```
 
 ## Usage
