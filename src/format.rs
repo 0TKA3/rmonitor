@@ -15,23 +15,7 @@ pub fn bytes(value: u64) -> String {
         unit += 1;
     }
 
-    let number = if number >= 100.0 {
-        format!("{number:.0}")
-    } else if number >= 10.0 {
-        format!("{number:.1}")
-    } else {
-        format!("{number:.2}")
-    };
-    let number = if number.contains('.') {
-        number
-            .trim_end_matches('0')
-            .trim_end_matches('.')
-            .to_string()
-    } else {
-        number
-    };
-
-    format!("{number} {}", UNITS[unit])
+    format!("{} {}", trimmed(format_scaled(number, 2)), UNITS[unit])
 }
 
 /// Format a pair of byte counts sharing one unit, e.g. `305 / 460 GiB`.

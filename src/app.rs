@@ -1,4 +1,4 @@
-use crate::collect::{ProcessDetail, ProcessInfo, Snapshot, tab_networks};
+use crate::collect::{DiskInfo, NetworkInfo, ProcessDetail, ProcessInfo, Snapshot, tab_networks};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -207,11 +207,7 @@ impl App {
         {
             self.disk_list.cursor = index;
         }
-        self.disk_list.clamp(snapshot.disks.len());
-        self.selected_disk = snapshot
-            .disks
-            .get(self.disk_list.cursor)
-            .map(|disk| disk.mount_point.clone());
+        self.select_disk(&snapshot.disks);
 
         let networks = tab_networks(snapshot);
         if let Some(name) = self.selected_network.as_deref()
@@ -219,10 +215,7 @@ impl App {
         {
             self.network_list.cursor = index;
         }
-        self.network_list.clamp(networks.len());
-        self.selected_network = networks
-            .get(self.network_list.cursor)
-            .map(|network| network.name.clone());
+        self.select_network(&networks);
 
         if let Some(pid) = self.kill_pid
             && Some(pid) != self.selected_process
@@ -238,10 +231,28 @@ impl App {
         {
             self.process_list.cursor = index;
         }
+        self.select_process(&visible);
+    }
+
+    fn select_process(&mut self, visible: &[&ProcessInfo]) {
         self.process_list.clamp(visible.len());
         self.selected_process = visible
             .get(self.process_list.cursor)
             .map(|process| process.pid);
+    }
+
+    fn select_disk(&mut self, disks: &[DiskInfo]) {
+        self.disk_list.clamp(disks.len());
+        self.selected_disk = disks
+            .get(self.disk_list.cursor)
+            .map(|disk| disk.mount_point.clone());
+    }
+
+    fn select_network(&mut self, networks: &[&NetworkInfo]) {
+        self.network_list.clamp(networks.len());
+        self.selected_network = networks
+            .get(self.network_list.cursor)
+            .map(|network| network.name.clone());
     }
 
     /// All processes in the current sort order, ignoring the search filter.
@@ -346,23 +357,16 @@ impl App {
             Tab::Processes => {
                 let visible = self.visible_processes(processes);
                 self.process_list.move_by(delta, visible.len());
-                self.selected_process = visible
-                    .get(self.process_list.cursor)
-                    .map(|process| process.pid);
+                self.select_process(&visible);
             }
             Tab::Disks => {
                 self.disk_list.move_by(delta, snapshot.disks.len());
-                self.selected_disk = snapshot
-                    .disks
-                    .get(self.disk_list.cursor)
-                    .map(|disk| disk.mount_point.clone());
+                self.select_disk(&snapshot.disks);
             }
             Tab::Network => {
                 let networks = tab_networks(snapshot);
                 self.network_list.move_by(delta, networks.len());
-                self.selected_network = networks
-                    .get(self.network_list.cursor)
-                    .map(|network| network.name.clone());
+                self.select_network(&networks);
             }
         }
     }
@@ -377,23 +381,16 @@ impl App {
             Tab::Processes => {
                 let visible = self.visible_processes(processes);
                 self.process_list.jump(end, visible.len());
-                self.selected_process = visible
-                    .get(self.process_list.cursor)
-                    .map(|process| process.pid);
+                self.select_process(&visible);
             }
             Tab::Disks => {
                 self.disk_list.jump(end, snapshot.disks.len());
-                self.selected_disk = snapshot
-                    .disks
-                    .get(self.disk_list.cursor)
-                    .map(|disk| disk.mount_point.clone());
+                self.select_disk(&snapshot.disks);
             }
             Tab::Network => {
                 let networks = tab_networks(snapshot);
                 self.network_list.jump(end, networks.len());
-                self.selected_network = networks
-                    .get(self.network_list.cursor)
-                    .map(|network| network.name.clone());
+                self.select_network(&networks);
             }
         }
     }
