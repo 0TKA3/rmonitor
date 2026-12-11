@@ -115,7 +115,7 @@ impl Renderer {
                 lines.push(String::new());
             }
             if with_footer {
-                lines.push(self.footer(app));
+                lines.push(self.footer(app, processes));
             }
             lines.truncate(self.height);
         }
@@ -654,14 +654,19 @@ impl Renderer {
         line
     }
 
-    fn footer(&self, app: &App) -> String {
+    fn footer(&self, app: &App, processes: &[ProcessInfo]) -> String {
         if app.confirm_kill {
             let pid = app.kill_pid.unwrap_or(0);
             let self_kill = pid == std::process::id();
             let text = if self_kill {
                 " Kill rmonitor itself? y: stop gracefully · K: force kill · n: cancel".to_string()
             } else {
-                format!(" Kill {pid}? y: stop gracefully · K: force kill · n: cancel")
+                let name = processes
+                    .iter()
+                    .find(|process| process.pid == pid)
+                    .map(|process| format!(" ({})", process.name))
+                    .unwrap_or_default();
+                format!(" Kill {pid}{name}? y: stop gracefully · K: force kill · n: cancel")
             };
             let color = if self_kill { RED } else { YELLOW };
             return self.paint(color, &format::truncate(&text, self.width));
@@ -1579,6 +1584,20 @@ mod tests {
     }
 
     #[test]
+    fn kill_prompt_names_the_process() {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &processes);
+        assert!(app.request_kill());
+
+        let output = Renderer::new(false, 100, 24)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+        assert!(output.contains("Kill 4242 (process-0)?"));
+    }
+
+    #[test]
     fn process_list_footer_offers_kill() {
         let snapshot = sample();
         let processes = process_list();
@@ -1734,7 +1753,7 @@ mod tests {
 
         let output = Renderer::new(false, 90, 24)
             .render_interactive(&snapshot, &processes, &mut app, "every 1s");
-        assert!(output.contains("Kill 4242?"));
+        assert!(output.contains("Kill 4242 (process-0)?"));
         assert!(output.contains("force kill"));
         assert!(output.contains("n: cancel"));
     }
