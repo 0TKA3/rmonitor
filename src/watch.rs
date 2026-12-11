@@ -211,6 +211,16 @@ fn handle_key(
         return KeyAction::Quit;
     }
 
+    if app.help {
+        return match key.code {
+            Char('?') | Esc => {
+                app.help = false;
+                KeyAction::Handled
+            }
+            _ => KeyAction::Ignored,
+        };
+    }
+
     if app.confirm_kill {
         return match key.code {
             Char('y') => perform_kill(app, collector, false),
@@ -228,6 +238,10 @@ fn handle_key(
     match key.code {
         Char('p') | Char('P') => {
             app.toggle_pause();
+            KeyAction::Handled
+        }
+        Char('?') => {
+            app.help = true;
             KeyAction::Handled
         }
         Char('r') => KeyAction::Refresh,

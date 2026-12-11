@@ -84,11 +84,15 @@ impl Renderer {
         hint: &str,
     ) -> String {
         let budget = self.height.saturating_sub(5);
-        let mut content = match app.tab {
-            Tab::Overview => self.overview(snapshot, processes, app, budget),
-            Tab::Processes => self.processes_view(processes, app, budget),
-            Tab::Disks => self.disks_view(snapshot, app, budget),
-            Tab::Network => self.network_view(snapshot, app, budget),
+        let mut content = if app.help {
+            self.help_view()
+        } else {
+            match app.tab {
+                Tab::Overview => self.overview(snapshot, processes, app, budget),
+                Tab::Processes => self.processes_view(processes, app, budget),
+                Tab::Disks => self.disks_view(snapshot, app, budget),
+                Tab::Network => self.network_view(snapshot, app, budget),
+            }
         };
         if content.len() > budget {
             content.truncate(budget.saturating_sub(1));
@@ -657,7 +661,34 @@ impl Renderer {
         line
     }
 
+    fn help_view(&self) -> Vec<String> {
+        let keys = [
+            ("Tab / Shift+Tab, 1-4", "switch tab"),
+            ("↑ ↓, PgUp PgDn, Home End", "move the selection"),
+            ("→ or Enter", "open details"),
+            ("← or Esc", "back, or clear the process filter"),
+            ("/", "search processes by name or PID"),
+            ("s / S", "cycle sort key / reverse direction"),
+            ("t", "process tree (Processes tab)"),
+            ("u", "only my processes (Processes tab)"),
+            ("k", "kill the selected process (Processes tab)"),
+            ("y / K / n", "confirm stop / force kill / cancel kill"),
+            ("p / P", "pause or resume refreshes"),
+            ("r", "refresh now"),
+            ("?", "show or hide this help"),
+            ("q or Ctrl-C", "quit"),
+        ];
+        let mut lines = vec![self.bold(" KEYS"), String::new()];
+        for (key, action) in keys {
+            lines.push(format!("  {key:<26}{action}"));
+        }
+        lines
+    }
+
     fn footer(&self, app: &App, processes: &[ProcessInfo]) -> String {
+        if app.help {
+            return self.dim(&format::truncate(" ?/Esc: close · q: quit", self.width));
+        }
         if app.confirm_kill {
             let pid = app.kill_pid.unwrap_or(0);
             let self_kill = pid == std::process::id();
@@ -1599,6 +1630,22 @@ mod tests {
         let output = Renderer::new(false, 100, 24)
             .render_interactive(&snapshot, &processes, &mut app, "every 1s");
         assert!(output.contains("Kill 4242 (process-0)?"));
+    }
+
+    #[test]
+    fn help_screen_lists_keys() {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &processes);
+        app.help = true;
+
+        let output = Renderer::new(false, 90, 24)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+        assert!(output.contains("KEYS"));
+        assert!(output.contains("kill the selected process"));
+        assert!(output.contains("?/Esc: close"));
     }
 
     #[test]
