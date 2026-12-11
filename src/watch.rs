@@ -34,7 +34,11 @@ enum KeyAction {
     Handled,
     Refresh,
     Quit,
-    KillSelf { pid: u32, force: bool },
+    KillSelf {
+        pid: u32,
+        start_time: u64,
+        force: bool,
+    },
 }
 
 pub fn run(interval: Duration, top: usize, color: bool, ascii: bool) -> Result<()> {
@@ -114,18 +118,22 @@ pub fn run(interval: Duration, top: usize, color: bool, ascii: bool) -> Result<(
 
             match event::read()? {
                 Event::Key(key) => {
-                    match handle_key(key, &mut app, &snapshot, &processes, &collector) {
+                    match handle_key(key, &mut app, &snapshot, &processes, &mut collector) {
                         KeyAction::Quit => return Ok(()),
                         KeyAction::Refresh => {
                             refresh = true;
                             force_disks = true;
                             break;
                         }
-                        KeyAction::KillSelf { pid, force } => {
+                        KeyAction::KillSelf {
+                            pid,
+                            start_time,
+                            force,
+                        } => {
                             // Restore the terminal before signaling ourselves:
                             // a successful self-kill never returns to this loop.
                             leave_screen(&mut out);
-                            let result = collector.kill_process(pid, force);
+                            let result = collector.kill_process(pid, start_time, force);
 
                             // If the signal failed, bring the UI back.
                             terminal::enable_raw_mode()?;
@@ -163,7 +171,7 @@ fn handle_key(
     app: &mut App,
     snapshot: &Snapshot,
     processes: &[ProcessInfo],
-    collector: &Collector,
+    collector: &mut Collector,
 ) -> KeyAction {
     use KeyCode::*;
 
@@ -268,7 +276,7 @@ fn handle_key(
             KeyAction::Handled
         }
         Char('k') if app.tab == AppTab::Processes => {
-            app.request_kill();
+            app.request_kill(processes);
             KeyAction::Handled
         }
         Tab => {
@@ -327,17 +335,22 @@ fn handle_key(
     }
 }
 
-fn perform_kill(app: &mut App, collector: &Collector, force: bool) -> KeyAction {
+fn perform_kill(app: &mut App, collector: &mut Collector, force: bool) -> KeyAction {
     let Some(pid) = app.kill_pid else {
         app.cancel_kill();
         return KeyAction::Handled;
     };
+    let start_time = app.kill_start;
 
     if pid == std::process::id() {
-        return KeyAction::KillSelf { pid, force };
+        return KeyAction::KillSelf {
+            pid,
+            start_time,
+            force,
+        };
     }
 
-    let result = collector.kill_process(pid, force);
+    let result = collector.kill_process(pid, start_time, force);
     let refresh = result.is_ok();
     app.finish_kill(result);
 

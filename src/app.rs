@@ -151,6 +151,7 @@ pub struct App {
     pub searching: bool,
     pub confirm_kill: bool,
     pub kill_pid: Option<u32>,
+    pub kill_start: u64,
     pub paused: bool,
     pub notice: Option<String>,
     pub notice_is_error: bool,
@@ -179,6 +180,7 @@ impl Default for App {
             searching: false,
             confirm_kill: false,
             kill_pid: None,
+            kill_start: 0,
             paused: false,
             notice: None,
             notice_is_error: false,
@@ -467,15 +469,19 @@ impl App {
         self.kill_pid = None;
     }
 
-    pub fn request_kill(&mut self) -> bool {
+    pub fn request_kill(&mut self, processes: &[ProcessInfo]) -> bool {
         if self.tab != Tab::Processes {
             return false;
         }
         let Some(pid) = self.selected_process else {
             return false;
         };
+        let Some(process) = processes.iter().find(|process| process.pid == pid) else {
+            return false;
+        };
         self.confirm_kill = true;
         self.kill_pid = Some(pid);
+        self.kill_start = process.start_time;
         true
     }
 
@@ -660,6 +666,7 @@ mod tests {
             user: String::new(),
             disk_read_per_sec: 0.0,
             disk_written_per_sec: 0.0,
+            start_time: 0,
         }
     }
 
@@ -862,6 +869,7 @@ mod tests {
                 user: String::new(),
                 disk_read_per_sec: 30.0,
                 disk_written_per_sec: 5.0,
+                start_time: 0,
             },
             ProcessInfo {
                 pid: 2,
@@ -874,6 +882,7 @@ mod tests {
                 user: String::new(),
                 disk_read_per_sec: 10.0,
                 disk_written_per_sec: 50.0,
+                start_time: 0,
             },
             ProcessInfo {
                 pid: 3,
@@ -886,6 +895,7 @@ mod tests {
                 user: String::new(),
                 disk_read_per_sec: 20.0,
                 disk_written_per_sec: 20.0,
+                start_time: 0,
             },
         ];
         let mut app = App::new();
@@ -993,14 +1003,14 @@ mod tests {
         app.set_tab(Tab::Processes);
         app.sync(&snapshot, &processes);
 
-        assert!(app.request_kill());
+        assert!(app.request_kill(&processes));
         assert!(app.confirm_kill);
         assert_eq!(app.kill_pid, Some(10));
         app.cancel_kill();
         assert!(!app.confirm_kill);
 
         assert!(app.open_detail());
-        assert!(app.request_kill());
+        assert!(app.request_kill(&processes));
         assert_eq!(app.kill_pid, Some(10));
     }
 
@@ -1010,11 +1020,11 @@ mod tests {
         let processes = processes(&[10]);
         let mut app = App::new();
         app.sync(&snapshot, &processes);
-        assert!(!app.request_kill());
+        assert!(!app.request_kill(&processes));
 
         app.set_tab(Tab::Processes);
         app.sync(&snapshot, &[]);
-        assert!(!app.request_kill());
+        assert!(!app.request_kill(&processes));
     }
 
     #[test]
@@ -1041,7 +1051,7 @@ mod tests {
         app.set_tab(Tab::Processes);
         app.sync(&snapshot, &processes);
         assert!(app.open_detail());
-        assert!(app.request_kill());
+        assert!(app.request_kill(&processes));
 
         app.finish_kill(Ok("asked 10 to stop".to_string()));
         assert!(!app.detail);

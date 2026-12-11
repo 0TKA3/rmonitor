@@ -1487,6 +1487,7 @@ mod tests {
                         user: String::new(),
                         disk_read_per_sec: 0.0,
                         disk_written_per_sec: 0.0,
+                        start_time: 0,
                     })
                     .collect(),
                 by_memory: Vec::new(),
@@ -1694,7 +1695,7 @@ mod tests {
         let mut app = App::new();
         app.set_tab(Tab::Processes);
         app.sync(&snapshot, &processes);
-        assert!(app.request_kill());
+        assert!(app.request_kill(&processes));
 
         let output = Renderer::new(false, 100, 24)
             .render_interactive(&snapshot, &processes, &mut app, "every 1s");
@@ -1890,7 +1891,7 @@ mod tests {
         app.sync(&snapshot, &processes);
         assert!(app.open_detail());
         app.process_detail = Some(detail());
-        assert!(app.request_kill());
+        assert!(app.request_kill(&processes));
 
         let output = Renderer::new(false, 90, 24)
             .render_interactive(&snapshot, &processes, &mut app, "every 1s");
@@ -1949,6 +1950,7 @@ mod tests {
                 user: String::new(),
                 disk_read_per_sec: 0.0,
                 disk_written_per_sec: 0.0,
+                start_time: 0,
             });
         }
         let mut app = App::new();

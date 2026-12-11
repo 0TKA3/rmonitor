@@ -107,6 +107,9 @@ pub struct ProcessInfo {
     pub disk_written_per_sec: f64,
     pub parent: Option<u32>,
     pub user: String,
+    /// Unix time the process started; tells a reused PID apart from the original.
+    #[serde(skip)]
+    pub start_time: u64,
 }
 
 /// Extra information shown on the process detail screen.
@@ -314,6 +317,7 @@ impl Collector {
                     .user_id()
                     .and_then(|uid| self.users.get_user_by_id(uid))
                     .map_or_else(String::new, |user| user.name().to_string()),
+                start_time: process.start_time(),
             });
         }
         self.process_io = process_io;
@@ -453,15 +457,28 @@ impl Collector {
     }
 
     /// Ask a process to stop gracefully (SIGTERM) or force it (SIGKILL on Unix).
-    pub fn kill_process(&self, pid: u32, force: bool) -> Result<String, String> {
+    ///
+    /// `start_time` is the start time the user saw in the list. The process is
+    /// re-read first, so a PID that was reused since then is never signalled.
+    pub fn kill_process(
+        &mut self,
+        pid: u32,
+        start_time: u64,
+        force: bool,
+    ) -> Result<String, String> {
         if pid <= 1 {
             return Err(format!("refusing to signal pid {pid}"));
         }
 
+        self.sys
+            .refresh_processes(ProcessesToUpdate::Some(&[Pid::from_u32(pid)]), true);
         let process = self
             .sys
             .process(Pid::from_u32(pid))
             .ok_or_else(|| format!("process {pid} no longer exists"))?;
+        if process.start_time() != start_time {
+            return Err(format!("process {pid} was replaced; refresh and try again"));
+        }
 
         #[cfg(unix)]
         {
@@ -638,10 +655,35 @@ mod tests {
 
     #[test]
     fn refuses_dangerous_kills() {
-        let collector = Collector::new(1);
-        assert!(collector.kill_process(0, false).is_err());
-        assert!(collector.kill_process(1, false).is_err());
-        assert!(collector.kill_process(999_999_999, false).is_err());
+        let mut collector = Collector::new(1);
+        assert!(collector.kill_process(0, 0, false).is_err());
+        assert!(collector.kill_process(1, 0, false).is_err());
+        assert!(collector.kill_process(999_999_999, 0, false).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_to_signal_a_replaced_pid() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let mut collector = Collector::new(1);
+        let _ = collector.snapshot();
+        let start = collector
+            .processes()
+            .iter()
+            .find(|process| process.pid == child.id())
+            .expect("child is listed")
+            .start_time;
+
+        let result = collector.kill_process(child.id(), start + 1, false);
+        let still_running = child.try_wait().expect("poll child").is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert!(result.unwrap_err().contains("was replaced"));
+        assert!(still_running);
     }
 
     #[cfg(unix)]
@@ -651,10 +693,17 @@ mod tests {
             .arg("30")
             .spawn()
             .expect("spawn sleep");
-        let collector = Collector::new(1);
+        let mut collector = Collector::new(1);
+        let _ = collector.snapshot();
+        let start = collector
+            .processes()
+            .iter()
+            .find(|process| process.pid == child.id())
+            .expect("child is listed")
+            .start_time;
 
         let message = collector
-            .kill_process(child.id(), false)
+            .kill_process(child.id(), start, false)
             .expect("signal child");
         assert!(message.contains("asked"), "{message}");
 
