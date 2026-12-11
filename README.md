@@ -202,7 +202,7 @@ using several cores can exceed 100.
 - **Processes** — the Overview shows the top N by the selected sort key; the
   Processes tab keeps the full list with live search, sorting and selection.
   JSON contains the top N by CPU and by memory, including disk I/O totals.
-  Detail screens are available for every tab.
+  Detail screens are available on the Processes, Disks and Network tabs.
 
 ## How it works
 
