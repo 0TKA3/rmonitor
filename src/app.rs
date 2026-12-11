@@ -144,6 +144,7 @@ pub struct App {
     pub searching: bool,
     pub confirm_kill: bool,
     pub kill_pid: Option<u32>,
+    pub paused: bool,
     pub notice: Option<String>,
     pub notice_is_error: bool,
 }
@@ -166,6 +167,7 @@ impl Default for App {
             searching: false,
             confirm_kill: false,
             kill_pid: None,
+            paused: false,
             notice: None,
             notice_is_error: false,
         }
@@ -455,6 +457,13 @@ impl App {
 
     pub fn clear_notice(&mut self) {
         self.notice = None;
+    }
+
+    /// Stop or resume automatic refreshes. Navigation, sorting and search keep
+    /// working on the data that was collected last; the manual refresh key
+    /// still samples once.
+    pub fn toggle_pause(&mut self) {
+        self.paused = !self.paused;
     }
 }
 
@@ -824,5 +833,25 @@ mod tests {
         assert!(!app.confirm_kill);
         assert_eq!(app.notice.as_deref(), Some("asked 10 to stop"));
         assert!(!app.notice_is_error);
+    }
+
+    #[test]
+    fn pause_toggles_without_touching_selection() {
+        let snapshot = snapshot();
+        let processes = processes(&[10, 20, 30]);
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &processes);
+        app.move_selection(1, &snapshot, &processes);
+        let selected = app.selected_process;
+
+        assert!(!app.paused);
+        app.toggle_pause();
+        assert!(app.paused);
+        assert_eq!(app.tab, Tab::Processes);
+        assert_eq!(app.selected_process, selected);
+
+        app.toggle_pause();
+        assert!(!app.paused);
     }
 }

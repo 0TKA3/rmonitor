@@ -18,7 +18,7 @@ search, sorting and process control, or as JSON for scripts and dashboards.
      769      6.8    111 MiB  Endpoint_Security_VPN
      620      0.8    5.2 MiB  cfprefsd
 ───────────────────────────────────────────────────────────────────────────
- ↑↓: select · →: details · /: search · s: sort · Tab: switch · q: quit
+ ↑↓: select · →: details · /: search · s: sort · p: pause · q: quit
 ```
 
 ## Install
@@ -105,6 +105,7 @@ The layout fits the terminal, so a frame never scrolls.
 | `←` or `Esc` | Back to the list (or clear the process filter) |
 | `/` | Search processes by name or PID (Processes tab) |
 | `s` / `S` | Cycle sort key / reverse sort direction |
+| `p` / `P` | Pause or resume automatic refreshes |
 | `k` | Kill the selected process (from its detail screen) |
 | `y` / `K` / `n` | Confirm graceful stop / force kill / cancel the kill |
 | `r` | Refresh immediately |
@@ -124,6 +125,12 @@ the active filter.
 PID; `S` reverses the direction. The sort applies to both the Overview's
 top-process list and the Processes tab, and the current key is shown in the
 title (`CPU ↓`, `memory ↓`, `name ↑`, …).
+
+**Pausing.** `p` (or `P`) freezes the sample: the numbers and lists stop
+changing and no background collection runs, so the monitor is idle while you
+inspect it. Navigation, tab switching, sorting, search and detail screens keep
+working on the frozen data; the title shows `PAUSED` and the footer offers
+`p: resume`. `r` still takes a single fresh sample and leaves the view paused.
 
 **Killing.** Open a process detail (`→`), press `k`, then confirm with `y`
 (ask the process to stop gracefully) or `K` (force kill). `n`/`Esc` cancels.

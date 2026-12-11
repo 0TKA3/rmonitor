@@ -12,6 +12,10 @@ use crate::format;
 use crate::render::Renderer;
 use crate::terminal_size;
 
+/// Idle wake-up interval while paused. Input and resizes still wake the loop
+/// immediately; this only bounds how often it re-checks the clock.
+const PAUSED_POLL: Duration = Duration::from_secs(1);
+
 /// Restores the terminal if watch mode exits early or panics.
 struct TerminalGuard;
 
@@ -70,44 +74,57 @@ pub fn run(interval: Duration, top: usize, color: bool) -> Result<()> {
 
         let mut refresh = false;
         loop {
-            let now = Instant::now();
-            if now >= next_refresh {
+            if !app.paused {
+                let now = Instant::now();
+                if now >= next_refresh {
+                    refresh = true;
+                    break;
+                }
+            }
+
+            // While paused there is no refresh deadline; the loop only wakes
+            // for input or a resize so navigation stays responsive.
+            let wait = if app.paused {
+                PAUSED_POLL
+            } else {
+                next_refresh.saturating_duration_since(Instant::now())
+            };
+
+            if !event::poll(wait)? {
+                if app.paused {
+                    continue;
+                }
                 refresh = true;
                 break;
             }
 
-            if event::poll(next_refresh - now)? {
-                match event::read()? {
-                    Event::Key(key) => {
-                        match handle_key(key, &mut app, &snapshot, &processes, &collector) {
-                            KeyAction::Quit => return Ok(()),
-                            KeyAction::Refresh => {
-                                refresh = true;
-                                break;
-                            }
-                            KeyAction::KillSelf { pid, force } => {
-                                // Restore the terminal before signaling ourselves:
-                                // a successful self-kill never returns to this loop.
-                                leave_screen(&mut out);
-                                let result = collector.kill_process(pid, force);
-
-                                // If the signal failed, bring the UI back.
-                                terminal::enable_raw_mode()?;
-                                execute!(out, EnterAlternateScreen, cursor::Hide)?;
-                                app.finish_kill(result);
-                                refresh = true;
-                                break;
-                            }
-                            KeyAction::Handled => break,
-                            KeyAction::Ignored => {}
+            match event::read()? {
+                Event::Key(key) => {
+                    match handle_key(key, &mut app, &snapshot, &processes, &collector) {
+                        KeyAction::Quit => return Ok(()),
+                        KeyAction::Refresh => {
+                            refresh = true;
+                            break;
                         }
+                        KeyAction::KillSelf { pid, force } => {
+                            // Restore the terminal before signaling ourselves:
+                            // a successful self-kill never returns to this loop.
+                            leave_screen(&mut out);
+                            let result = collector.kill_process(pid, force);
+
+                            // If the signal failed, bring the UI back.
+                            terminal::enable_raw_mode()?;
+                            execute!(out, EnterAlternateScreen, cursor::Hide)?;
+                            app.finish_kill(result);
+                            refresh = true;
+                            break;
+                        }
+                        KeyAction::Handled => break,
+                        KeyAction::Ignored => {}
                     }
-                    Event::Resize(_, _) => break,
-                    _ => {}
                 }
-            } else {
-                refresh = true;
-                break;
+                Event::Resize(_, _) => break,
+                _ => {}
             }
         }
 
@@ -191,6 +208,10 @@ fn handle_key(
     app.clear_notice();
 
     match key.code {
+        Char('p') | Char('P') => {
+            app.toggle_pause();
+            KeyAction::Handled
+        }
         Char('r') => KeyAction::Refresh,
         Char('/') if app.tab == AppTab::Processes && !app.detail => {
             app.start_search();

@@ -62,7 +62,7 @@ impl Renderer {
         let processes = snapshot.processes.by_cpu.iter().collect::<Vec<_>>();
         let mut out = String::new();
 
-        out.push_str(&self.title(snapshot, hint));
+        out.push_str(&self.title(snapshot, hint, false));
         out.push('\n');
         out.push_str(&self.meta(snapshot));
         out.push('\n');
@@ -97,7 +97,7 @@ impl Renderer {
         }
 
         let mut lines = Vec::with_capacity(self.height.min(512));
-        lines.push(self.title(snapshot, Some(hint)));
+        lines.push(self.title(snapshot, Some(hint), app.paused));
         lines.push(self.tab_line(app.tab));
         lines.push(self.meta(snapshot));
         lines.push(self.rule());
@@ -573,10 +573,16 @@ impl Renderer {
             .collect()
     }
 
-    fn title(&self, snapshot: &Snapshot, hint: Option<&str>) -> String {
+    fn title(&self, snapshot: &Snapshot, hint: Option<&str>, paused: bool) -> String {
         let hint = hint.unwrap_or("");
-        let hint_w = hint.chars().count();
-        let reserved = if hint_w > 0 { hint_w + 2 } else { 0 };
+        let paused_label = "PAUSED";
+        let right_w = hint.chars().count()
+            + if paused {
+                paused_label.chars().count() + if hint.is_empty() { 0 } else { 3 }
+            } else {
+                0
+            };
+        let reserved = if right_w > 0 { right_w + 2 } else { 0 };
         let host = format::truncate(
             &snapshot.host.hostname,
             self.width.saturating_sub(12 + reserved).max(6),
@@ -588,12 +594,19 @@ impl Renderer {
         line.push_str(&self.dim(" · "));
         line.push_str(&self.bold(&host));
 
-        if !hint.is_empty() {
+        if right_w > 0 {
             let left_w = 12 + host.chars().count();
-            let pad = self.width.saturating_sub(left_w + hint_w);
+            let pad = self.width.saturating_sub(left_w + right_w);
             if pad >= 1 {
                 line.push_str(&" ".repeat(pad));
-                line.push_str(&self.dim(hint));
+                if paused {
+                    line.push_str(&self.paint(YELLOW, paused_label));
+                    if !hint.is_empty() {
+                        line.push_str(&self.dim(&format!(" · {hint}")));
+                    }
+                } else {
+                    line.push_str(&self.dim(hint));
+                }
             }
         }
         line
@@ -655,18 +668,23 @@ impl Renderer {
             ));
         }
 
+        let pause = if app.paused { "p: resume" } else { "p: pause" };
         let text = match (app.tab, app.detail) {
-            (Tab::Processes, true) => "←: back · k: kill · Tab: switch · q: quit",
-            (_, true) => "←: back · Tab: switch · q: quit",
-            (Tab::Overview, false) => "Tab: switch · s: sort · q: quit",
+            (Tab::Processes, true) => {
+                format!("←: back · k: kill · Tab: switch · {pause} · q: quit")
+            }
+            (_, true) => format!("←: back · Tab: switch · {pause} · q: quit"),
+            (Tab::Overview, false) => format!("Tab: switch · s: sort · {pause} · q: quit"),
             (Tab::Processes, false) if !app.filter.is_empty() => {
-                "↑↓: select · →: details · /: edit · s: sort · Esc: clear · q: quit"
+                format!(
+                    "↑↓: select · →: details · /: edit · s: sort · {pause} · Esc: clear · q: quit"
+                )
             }
             (Tab::Processes, false) => {
-                "↑↓: select · →: details · /: search · s: sort · Tab: switch · q: quit"
+                format!("↑↓: select · →: details · /: search · s: sort · {pause} · q: quit")
             }
             (Tab::Disks, false) | (Tab::Network, false) => {
-                "↑↓: select · →: details · Tab: switch · q: quit"
+                format!("↑↓: select · →: details · Tab: switch · {pause} · q: quit")
             }
         };
         self.dim(&format::truncate(&format!(" {text}"), self.width))
@@ -1640,6 +1658,26 @@ mod tests {
         let output = Renderer::new(false, 90, 24)
             .render_interactive(&snapshot, &processes, &mut app, "every 1s");
         assert!(output.contains("asked 4242 to stop"));
+    }
+
+    #[test]
+    fn paused_view_is_labelled_and_keeps_navigation_hints() {
+        let snapshot = sample();
+        let processes = process_list();
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &processes);
+        app.toggle_pause();
+
+        let output = Renderer::new(false, 90, 24)
+            .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+
+        let header = output.lines().next().unwrap();
+        assert!(header.contains("PAUSED"), "{header}");
+        assert!(header.ends_with("PAUSED · every 1s"), "{header}");
+        assert!(output.contains("p: resume"));
+        assert!(output.contains("→: details"));
+        assert!(output.lines().all(|line| line.chars().count() <= 89));
     }
 
     #[test]
