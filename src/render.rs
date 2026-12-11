@@ -1313,41 +1313,11 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
         return Vec::new();
     }
 
-    let mut lines = Vec::new();
-    let mut current = String::new();
-
-    for word in text.split_whitespace() {
-        let word_w = word.chars().count();
-        if !current.is_empty() && current.chars().count() + 1 + word_w <= width {
-            current.push(' ');
-            current.push_str(word);
-            continue;
-        }
-        if !current.is_empty() {
-            lines.push(std::mem::take(&mut current));
-        }
-        if word_w <= width {
-            current.push_str(word);
-            continue;
-        }
-
-        // Long words (usually paths) break after a path separator when possible.
-        let mut rest = word.chars().collect::<Vec<_>>();
-        while rest.len() > width {
-            let split = rest[..width]
-                .iter()
-                .rposition(|ch| *ch == '/' || *ch == '-')
-                .map(|index| index + 1)
-                .unwrap_or(width);
-            lines.push(rest.drain(..split).collect());
-        }
-        current = rest.into_iter().collect();
-    }
-
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    lines
+    textwrap::wrap(text, textwrap::Options::new(width).break_words(true))
+        .into_iter()
+        .filter(|line| !line.is_empty())
+        .map(|line| line.into_owned())
+        .collect()
 }
 
 /// Use the volume name for external mounts, e.g. `/Volumes/Backup` → `Backup`.
@@ -1903,6 +1873,14 @@ mod tests {
         let lines = wrap_text(path, 20);
         assert!(lines.iter().all(|line| format::text_width(line) <= 20));
         assert_eq!(lines.join(""), path);
+    }
+
+    #[test]
+    fn wraps_wide_text_by_columns() {
+        let text = "日本語テキストを折り返す";
+        let lines = wrap_text(text, 6);
+        assert!(lines.iter().all(|line| format::text_width(line) <= 6));
+        assert_eq!(lines.join(""), text);
     }
 
     #[test]
