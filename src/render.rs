@@ -41,7 +41,7 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(color: bool, width: usize, height: usize) -> Self {
-        let width = width.clamp(40, 120).saturating_sub(1).max(32);
+        let width = width.min(120).saturating_sub(1);
         Self {
             color,
             width,
@@ -119,6 +119,10 @@ impl Renderer {
             lines.truncate(self.height);
         }
 
+        let lines = lines
+            .into_iter()
+            .map(|line| clip_visible(&line, self.width))
+            .collect::<Vec<_>>();
         let mut out = lines.join("\n");
         out.push('\n');
         out
@@ -1100,6 +1104,34 @@ impl Renderer {
     }
 }
 
+/// Keep at most `width` visible characters, leaving ANSI color sequences intact.
+fn clip_visible(line: &str, width: usize) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut visible = 0;
+    let mut chars = line.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            out.push(ch);
+            for next in chars.by_ref() {
+                out.push(next);
+                if next.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        if visible == width {
+            if out.contains('\x1b') {
+                out.push_str("\x1b[0m");
+            }
+            break;
+        }
+        out.push(ch);
+        visible += 1;
+    }
+    out
+}
+
 fn ratio(percent: f32) -> f32 {
     (percent / 100.0).clamp(0.0, 1.0)
 }
@@ -1493,6 +1525,27 @@ mod tests {
     }
 
     #[test]
+    fn interactive_lines_fit_narrow_terminals() {
+        let snapshot = sample();
+        let processes = process_list();
+        for columns in 20..=80 {
+            for tab in Tab::ALL {
+                let mut app = App::new();
+                app.set_tab(tab);
+                app.sync(&snapshot, &processes);
+                let output = Renderer::new(false, columns, 24)
+                    .render_interactive(&snapshot, &processes, &mut app, "every 1s");
+                for line in output.lines() {
+                    assert!(
+                        line.chars().count() < columns,
+                        "tab {tab:?} columns {columns}: {line:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn interactive_tabs_fit_height() {
         for tab in Tab::ALL {
             for height in [10, 12, 16, 20, 24, 30, 40] {
@@ -1567,6 +1620,14 @@ mod tests {
         assert!(output.contains("en0"));
         assert!(output.contains("utun9"));
         assert!(!output.contains("lo0"));
+    }
+
+    #[test]
+    fn clips_lines_without_breaking_color_codes() {
+        assert_eq!(clip_visible("abcdef", 3), "abc");
+        assert_eq!(clip_visible("abc", 3), "abc");
+        assert_eq!(clip_visible("\x1b[1mabcdef\x1b[0m", 3), "\x1b[1mabc\x1b[0m");
+        assert_eq!(clip_visible("\x1b[7;1mab\x1b[0m", 5), "\x1b[7;1mab\x1b[0m");
     }
 
     #[test]
