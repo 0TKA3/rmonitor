@@ -1,10 +1,13 @@
 use std::io::{ErrorKind, IsTerminal, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor, execute, queue};
+use signal_hook::consts::SIGTERM;
 
 use crate::app::{App, Tab as AppTab};
 use crate::collect::{Collector, ProcessInfo, Snapshot};
@@ -12,9 +15,9 @@ use crate::format;
 use crate::render::Renderer;
 use crate::terminal_size;
 
-/// Idle wake-up interval while paused. Input and resizes still wake the loop
-/// immediately; this only bounds how often it re-checks the clock.
-const PAUSED_POLL: Duration = Duration::from_secs(1);
+/// Longest single wait for input. Bounds how long a termination signal can go
+/// unnoticed while the refresh deadline is far away or the view is paused.
+const MAX_POLL: Duration = Duration::from_millis(200);
 
 /// Restores the terminal if watch mode exits early or panics.
 struct TerminalGuard;
@@ -54,6 +57,13 @@ pub fn run(interval: Duration, top: usize, color: bool) -> Result<()> {
         }
     }
 
+    // SIGTERM arrives outside the key handler; the loop checks this flag and
+    // returns, so `TerminalGuard` restores the terminal. SIGHUP is left at its
+    // default: the terminal is already gone, and reading a hung-up tty can keep
+    // crossterm's poll from returning, so the flag would never be checked.
+    let terminate = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(SIGTERM, Arc::clone(&terminate))?;
+
     terminal::enable_raw_mode()?;
     let _guard = TerminalGuard;
     let mut out = std::io::stdout().lock();
@@ -75,6 +85,9 @@ pub fn run(interval: Duration, top: usize, color: bool) -> Result<()> {
         let mut refresh = false;
         let mut force_disks = false;
         loop {
+            if terminate.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             if !app.paused {
                 let now = Instant::now();
                 if now >= next_refresh {
@@ -84,19 +97,18 @@ pub fn run(interval: Duration, top: usize, color: bool) -> Result<()> {
             }
 
             // While paused there is no refresh deadline; the loop only wakes
-            // for input or a resize so navigation stays responsive.
+            // for input, a resize or the signal check so navigation stays
+            // responsive.
             let wait = if app.paused {
-                PAUSED_POLL
+                MAX_POLL
             } else {
-                next_refresh.saturating_duration_since(Instant::now())
+                next_refresh
+                    .saturating_duration_since(Instant::now())
+                    .min(MAX_POLL)
             };
 
             if !event::poll(wait)? {
-                if app.paused {
-                    continue;
-                }
-                refresh = true;
-                break;
+                continue;
             }
 
             match event::read()? {
