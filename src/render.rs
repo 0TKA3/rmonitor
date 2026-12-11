@@ -727,7 +727,7 @@ impl Renderer {
         }
         if app.searching {
             return self.dim(&format::truncate(
-                " type to filter · Enter: apply · Esc: clear",
+                " type to filter · Enter: apply · Esc: cancel",
                 self.width,
             ));
         }

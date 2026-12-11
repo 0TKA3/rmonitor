@@ -146,6 +146,7 @@ pub struct App {
     pub sort: SortKey,
     pub descending: bool,
     pub filter: String,
+    filter_before_search: String,
     pub tree: bool,
     pub mine_only: bool,
     pub help: bool,
@@ -176,6 +177,7 @@ impl Default for App {
             sort: SortKey::Cpu,
             descending: true,
             filter: String::new(),
+            filter_before_search: String::new(),
             tree: true,
             mine_only: false,
             help: false,
@@ -374,6 +376,7 @@ impl App {
     pub fn start_search(&mut self) {
         self.searching = true;
         self.confirm_kill = false;
+        self.filter_before_search = self.filter.clone();
     }
 
     pub fn push_search(&mut self, ch: char, processes: &[ProcessInfo]) {
@@ -390,9 +393,10 @@ impl App {
         self.searching = false;
     }
 
+    /// Leave search mode, restoring the filter that was active before `/`.
     pub fn cancel_search(&mut self, processes: &[ProcessInfo]) {
         self.searching = false;
-        self.filter.clear();
+        self.filter = self.filter_before_search.clone();
         self.sync_process_selection(processes);
     }
 
@@ -817,6 +821,25 @@ mod tests {
         assert_eq!(app.selected_process, None);
         app.backspace_search(&list);
         assert_eq!(app.selected_process, Some(2));
+    }
+
+    #[test]
+    fn escape_during_search_restores_the_previous_filter() {
+        let list = vec![process(1, "alpha", 1.0, 10), process(2, "beta", 2.0, 20)];
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot(), &list);
+
+        app.start_search();
+        app.push_search('a', &list);
+        app.apply_search();
+        assert_eq!(app.filter, "a");
+
+        app.start_search();
+        app.push_search('l', &list);
+        app.cancel_search(&list);
+        assert_eq!(app.filter, "a");
+        assert!(!app.searching);
     }
 
     #[test]
