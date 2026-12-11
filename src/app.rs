@@ -227,6 +227,7 @@ impl App {
     }
 
     fn sync_process_selection(&mut self, processes: &[ProcessInfo]) {
+        let previous = self.selected_process;
         let visible = self.visible_processes(processes);
         if let Some(pid) = self.selected_process
             && let Some(index) = visible.iter().position(|process| process.pid == pid)
@@ -234,6 +235,15 @@ impl App {
             self.process_list.cursor = index;
         }
         self.select_process(&visible);
+
+        if let Some(pid) = previous
+            && self.detail
+            && self.selected_process != Some(pid)
+        {
+            self.close_detail();
+            self.notice = Some(format!("process {pid} exited"));
+            self.notice_is_error = false;
+        }
     }
 
     fn select_process(&mut self, visible: &[&ProcessInfo]) {
@@ -816,6 +826,22 @@ mod tests {
         assert_eq!(app.kill_pid, Some(10));
         app.cancel_kill();
         assert!(!app.confirm_kill);
+    }
+
+    #[test]
+    fn detail_closes_when_its_process_exits() {
+        let snapshot = snapshot();
+        let first = processes(&[10, 20]);
+        let mut app = App::new();
+        app.set_tab(Tab::Processes);
+        app.sync(&snapshot, &first);
+        app.move_selection(1, &snapshot, &first);
+        assert!(app.open_detail());
+
+        let shorter = processes(&[10]);
+        app.sync(&snapshot, &shorter);
+        assert!(!app.detail);
+        assert_eq!(app.notice.as_deref(), Some("process 20 exited"));
     }
 
     #[test]
