@@ -147,7 +147,8 @@ process/disk/interface across refreshes, even when the list is re-sorted.
 
 **Searching.** In the Processes tab press `/`, type a fragment of the process
 name (or a PID) and press `Enter` to apply. The filter is live and
-case-insensitive; `Esc` clears it. The title shows the current match count and
+case-insensitive. `Esc` while typing restores the filter that was active before
+`/`; `Esc` in the list clears it. The title shows the current match count and
 the active filter.
 
 **Sorting.** `s` cycles through CPU, memory, disk read, disk write, name and
@@ -219,7 +220,8 @@ is renamed or removed; new fields are added without a bump.
 
 ## What gets monitored
 
-- **CPU** — global and per-core usage (per-core values are in JSON).
+- **CPU** — global and per-core usage (per-core values are in JSON). The
+  Overview adds a sparkline of the last ten CPU and memory samples.
 - **Memory and swap** — used, total and available bytes.
 - **Load average** — 1, 5 and 15 minute averages (where the OS provides them).
 - **Disks** — real filesystems only; pseudo filesystems (`devfs`, `autofs`,
